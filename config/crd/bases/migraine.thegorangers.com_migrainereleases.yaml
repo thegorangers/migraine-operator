@@ -14,10 +14,23 @@ spec:
     singular: migrainerelease
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.tag
+      name: Tag
+      type: string
+    - jsonPath: .status.currentTag
+      name: Current
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: MigraineRelease is the Schema for the migrainereleases API
+        description: MigraineRelease is the Schema for the migrainereleases API.
         properties:
           apiVersion:
             description: |-
@@ -37,27 +50,64 @@ spec:
           metadata:
             type: object
           spec:
-            description: spec defines the desired state of MigraineRelease
+            description: spec defines the desired state of MigraineRelease.
             properties:
-              foo:
-                description: foo is an example field of MigraineRelease. Edit migrainerelease_types.go
-                  to remove/update
+              dsn:
+                description: dsn defines how to obtain the database connection string.
+                properties:
+                  secretRef:
+                    description: secretRef is a reference to a Secret key containing
+                      the DSN.
+                    properties:
+                      key:
+                        description: key is the key within the Secret data.
+                        type: string
+                      name:
+                        description: name is the name of the Secret.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - secretRef
+                type: object
+              migraineImage:
+                default: ghcr.io/thegorangers/migraine:alpine
+                description: migraineImage is the migraine CLI image used to run migrations.
                 type: string
+              source:
+                description: source defines where to find migration files.
+                properties:
+                  image:
+                    description: image is the container image that contains migration
+                      files.
+                    type: string
+                  path:
+                    default: /migrations
+                    description: path is the directory inside the image where migration
+                      files are located.
+                    type: string
+                required:
+                - image
+                type: object
+              tag:
+                description: |-
+                  tag is the deploy tag for this release (e.g. "v1.2.0").
+                  This is the single field GitOps tools update per release.
+                minLength: 1
+                type: string
+            required:
+            - dsn
+            - source
+            - tag
             type: object
           status:
-            description: status defines the observed state of MigraineRelease
+            description: status defines the observed state of MigraineRelease.
             properties:
               conditions:
-                description: |-
-                  conditions represent the current state of the MigraineRelease resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: conditions represent the current state of the MigraineRelease
+                  resource.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -116,6 +166,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentTag:
+                description: currentTag is the tag that was last successfully applied.
+                type: string
+              jobName:
+                description: jobName is the name of the currently running or last
+                  completed Job.
+                type: string
+              lastTransitionTime:
+                description: lastTransitionTime is the last time the phase transitioned.
+                format: date-time
+                type: string
+              phase:
+                description: phase is the current phase of the release.
+                enum:
+                - Pending
+                - Running
+                - Applied
+                - Failed
+                type: string
             type: object
         required:
         - spec
