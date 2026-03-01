@@ -39,6 +39,7 @@ const (
 	ReasonMigrationRunning  = "MigrationRunning"
 	ReasonMigrationFailed   = "MigrationFailed"
 	ReasonPending           = "Pending"
+	ReasonConfigMapNotFound = "ConfigMapNotFound"
 )
 
 // SourceSpec defines where to find migration files.
@@ -68,13 +69,33 @@ type DSNSpec struct {
 	SecretRef SecretKeyRef `json:"secretRef"`
 }
 
+// ConfigMapKeyRef is a reference to a specific key in a ConfigMap.
+type ConfigMapKeyRef struct {
+	// name is the name of the ConfigMap.
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+	// key is the key within the ConfigMap data.
+	// +kubebuilder:validation:Required
+	Key string `json:"key"`
+}
+
+// TagFrom defines an external source for the tag value.
+type TagFrom struct {
+	// configMapKeyRef reads the tag from a ConfigMap key.
+	// +kubebuilder:validation:Required
+	ConfigMapKeyRef ConfigMapKeyRef `json:"configMapKeyRef"`
+}
+
 // MigraineReleaseSpec defines the desired state of MigraineRelease.
 type MigraineReleaseSpec struct {
 	// tag is the deploy tag for this release (e.g. "v1.2.0").
-	// This is the single field GitOps tools update per release.
-	// +kubebuilder:validation:Required
-	// +kubebuilder:validation:MinLength=1
-	Tag string `json:"tag"`
+	// Mutually exclusive with tagFrom.
+	// +optional
+	Tag string `json:"tag,omitempty"`
+	// tagFrom reads the tag from an external source (e.g. ConfigMap).
+	// Mutually exclusive with tag.
+	// +optional
+	TagFrom *TagFrom `json:"tagFrom,omitempty"`
 	// source defines where to find migration files.
 	// +kubebuilder:validation:Required
 	Source SourceSpec `json:"source"`

@@ -94,13 +94,32 @@ spec:
               tag:
                 description: |-
                   tag is the deploy tag for this release (e.g. "v1.2.0").
-                  This is the single field GitOps tools update per release.
-                minLength: 1
+                  Mutually exclusive with tagFrom.
                 type: string
+              tagFrom:
+                description: |-
+                  tagFrom reads the tag from an external source (e.g. ConfigMap).
+                  Mutually exclusive with tag.
+                properties:
+                  configMapKeyRef:
+                    description: configMapKeyRef reads the tag from a ConfigMap key.
+                    properties:
+                      key:
+                        description: key is the key within the ConfigMap data.
+                        type: string
+                      name:
+                        description: name is the name of the ConfigMap.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - configMapKeyRef
+                type: object
             required:
             - dsn
             - source
-            - tag
             type: object
           status:
             description: status defines the observed state of MigraineRelease.
