@@ -21,6 +21,7 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
@@ -249,6 +251,34 @@ func (r *MigraineReleaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&migrainev1alpha1.MigraineRelease{}).
 		Owns(&batchv1.Job{}).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.configMapToReleases)).
 		Named("migrainerelease").
 		Complete(r)
+}
+
+// configMapToReleases maps a ConfigMap change to the MigraineReleases that reference it via tagFrom.
+func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj client.Object) []ctrl.Request {
+	cm, ok := obj.(*corev1.ConfigMap)
+	if !ok {
+		return nil
+	}
+
+	var releaseList migrainev1alpha1.MigraineReleaseList
+	if err := r.List(ctx, &releaseList, client.InNamespace(cm.Namespace)); err != nil {
+		return nil
+	}
+
+	var requests []ctrl.Request
+	for _, rel := range releaseList.Items {
+		if rel.Spec.TagFrom != nil && rel.Spec.TagFrom.ConfigMapKeyRef.Name == cm.Name {
+			requests = append(requests, ctrl.Request{
+				NamespacedName: types.NamespacedName{
+					Name:      rel.Name,
+					Namespace: rel.Namespace,
+				},
+			})
+		}
+	}
+
+	return requests
 }
