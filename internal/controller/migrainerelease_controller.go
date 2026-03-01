@@ -46,6 +46,7 @@ type MigraineReleaseReconciler struct {
 // +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
@@ -64,24 +65,43 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
-	// 2. No-op: tag matches current and phase is Applied.
-	if release.Spec.Tag == release.Status.CurrentTag && release.Status.Phase == migrainev1alpha1.PhaseApplied {
-		log.Info("Tag matches current, nothing to do", "tag", release.Spec.Tag)
+	// 2. Resolve the effective tag.
+	tag, err := resolveTag(ctx, r.Client, &release)
+	if err != nil {
+		log.Error(err, "Failed to resolve tag")
+		// Set Failed status but requeue to retry (ConfigMap might appear later).
+		_ = r.updateStatus(ctx, &release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			s.Phase = migrainev1alpha1.PhaseFailed
+			setCondition(s, metav1.Condition{
+				Type:               migrainev1alpha1.ConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             migrainev1alpha1.ReasonConfigMapNotFound,
+				Message:            err.Error(),
+				ObservedGeneration: release.Generation,
+			})
+		})
+		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+	}
+
+	// 3. No-op: tag matches current and phase is Applied.
+	if tag == release.Status.CurrentTag && release.Status.Phase == migrainev1alpha1.PhaseApplied {
+		log.Info("Tag matches current, nothing to do", "tag", tag)
 		return ctrl.Result{}, nil
 	}
 
-	// 3. Job running: check its status.
+	// 4. Job running: check its status.
 	if release.Status.Phase == migrainev1alpha1.PhaseRunning && release.Status.JobName != "" {
-		return r.reconcileRunningJob(ctx, &release)
+		return r.reconcileRunningJob(ctx, &release, tag)
 	}
 
-	// 4. Tag changed or first run: create a new migration Job.
-	return r.reconcileNewTag(ctx, &release)
+	// 5. Tag changed or first run: create a new migration Job.
+	return r.reconcileNewTag(ctx, &release, tag)
 }
 
 func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
+	tag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -92,7 +112,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	}, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Info("Job not found, will re-create", "job", release.Status.JobName)
-			return r.reconcileNewTag(ctx, release)
+			return r.reconcileNewTag(ctx, release, tag)
 		}
 
 		return ctrl.Result{}, err
@@ -100,18 +120,18 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 
 	// Check if the Job completed successfully.
 	if isJobComplete(&job) {
-		log.Info("Migration Job succeeded", "job", job.Name, "tag", release.Spec.Tag)
+		log.Info("Migration Job succeeded", "job", job.Name, "tag", tag)
 		r.Recorder.Eventf(release, nil, "Normal", "MigrationApplied", "Reconcile",
-			"Migration Job %s completed successfully for tag %s", job.Name, release.Spec.Tag)
+			"Migration Job %s completed successfully for tag %s", job.Name, tag)
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseApplied
-			s.CurrentTag = release.Spec.Tag
+			s.CurrentTag = tag
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionTrue,
 				Reason:             migrainev1alpha1.ReasonMigrationsApplied,
-				Message:            "Migrations applied for tag " + release.Spec.Tag,
+				Message:            "Migrations applied for tag " + tag,
 				ObservedGeneration: release.Generation,
 			})
 		})
@@ -144,17 +164,21 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
+	tag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
+
+	// Set the resolved tag so buildMigrationJob uses it.
+	release.Spec.Tag = tag
 
 	job := buildMigrationJob(release)
 	if err := r.Create(ctx, job); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Created migration Job", "job", job.Name, "tag", release.Spec.Tag)
+	log.Info("Created migration Job", "job", job.Name, "tag", tag)
 	r.Recorder.Eventf(release, nil, "Normal", "MigrationStarted", "Reconcile",
-		"Created migration Job %s for tag %s", job.Name, release.Spec.Tag)
+		"Created migration Job %s for tag %s", job.Name, tag)
 
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning
