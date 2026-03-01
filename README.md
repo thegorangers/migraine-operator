@@ -27,6 +27,16 @@ K8s operator for atomic, GitOps-native database migrations. Runs [migraine](http
 
     kubectl get migrainereleases
 
+## GitOps integration
+
+### Flux CD
+
+Works out of the box. Flux kstatus natively reads `status.conditions` — no extra configuration needed.
+
+### ArgoCD
+
+ArgoCD 2.6+ automatically reads standard `status.conditions` (`metav1.Condition`). No custom health check needed.
+
 ## CRD Reference
 
 See [design doc](https://github.com/thegorangers/migraine/blob/master/docs/plans/2026-03-01-k8s-operator-design.md) for full CRD specification, controller reconciliation flow, and GitOps integration details.
