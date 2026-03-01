@@ -1,9 +1,15 @@
 apiVersion: migraine.thegorangers.com/v1alpha1
 kind: MigraineRelease
 metadata:
-  labels:
-    app.kubernetes.io/name: migraine-operator
-    app.kubernetes.io/managed-by: kustomize
-  name: migrainerelease-sample
+  name: example-migrations
+  namespace: default
 spec:
-  # TODO(user): Add fields here
+  tag: v1.0.0
+  source:
+    image: registry.example.com/my-service
+    path: /migrations
+  migraineImage: ghcr.io/thegorangers/migraine:alpine
+  dsn:
+    secretRef:
+      name: my-service-db
+      key: dsn
