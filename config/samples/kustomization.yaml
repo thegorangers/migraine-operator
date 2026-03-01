@@ -1,0 +1,4 @@
+## Append samples of your project ##
+resources:
+- migraine_v1alpha1_migrainerelease.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

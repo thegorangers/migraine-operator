@@ -1,0 +1,9 @@
+apiVersion: migraine.thegorangers.com/v1alpha1
+kind: MigraineRelease
+metadata:
+  labels:
+    app.kubernetes.io/name: migraine-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: migrainerelease-sample
+spec:
+  # TODO(user): Add fields here
