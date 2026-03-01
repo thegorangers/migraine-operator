@@ -1,0 +1,44 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+
+	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// resolveTag returns the effective tag for a MigraineRelease.
+// It reads from spec.tag or spec.tagFrom.configMapKeyRef.
+func resolveTag(ctx context.Context, cl client.Reader, release *migrav1alpha1.MigraineRelease) (string, error) {
+	if release.Spec.Tag != "" {
+		return release.Spec.Tag, nil
+	}
+
+	if release.Spec.TagFrom == nil {
+		return "", fmt.Errorf("either spec.tag or spec.tagFrom must be set")
+	}
+
+	ref := release.Spec.TagFrom.ConfigMapKeyRef
+
+	var cm corev1.ConfigMap
+	if err := cl.Get(ctx, types.NamespacedName{
+		Name:      ref.Name,
+		Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return "", fmt.Errorf("ConfigMap %q not found: %w", ref.Name, err)
+	}
+
+	tag, ok := cm.Data[ref.Key]
+	if !ok {
+		return "", fmt.Errorf("key %q not found in ConfigMap %q", ref.Key, ref.Name)
+	}
+
+	if tag == "" {
+		return "", fmt.Errorf("tag value is empty in ConfigMap %q key %q", ref.Name, ref.Key)
+	}
+
+	return tag, nil
+}
