@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -36,7 +36,7 @@ func TestReconcile_NewRelease_CreatesJob(t *testing.T) {
 		WithStatusSubresource(release).
 		Build()
 
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{
 		Client:   cl,
 		Scheme:   scheme,
@@ -84,7 +84,7 @@ func TestReconcile_TagMatchesCurrent_NoOp(t *testing.T) {
 		WithStatusSubresource(release).
 		Build()
 
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{
 		Client:   cl,
 		Scheme:   scheme,
@@ -139,7 +139,7 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 		WithStatusSubresource(release).
 		Build()
 
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{
 		Client:   cl,
 		Scheme:   scheme,
@@ -195,7 +195,7 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 		WithStatusSubresource(release).
 		Build()
 
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{
 		Client:   cl,
 		Scheme:   scheme,
@@ -226,7 +226,7 @@ func TestReconcile_NotFound_NoError(t *testing.T) {
 		WithScheme(scheme).
 		Build()
 
-	recorder := record.NewFakeRecorder(10)
+	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{
 		Client:   cl,
 		Scheme:   scheme,

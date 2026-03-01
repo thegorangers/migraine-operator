@@ -25,7 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -39,7 +39,7 @@ const requeueInterval = 10 * time.Second
 type MigraineReleaseReconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Recorder events.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases,verbs=get;list;watch;create;update;patch;delete
@@ -101,8 +101,8 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// Check if the Job completed successfully.
 	if isJobComplete(&job) {
 		log.Info("Migration Job succeeded", "job", job.Name, "tag", release.Spec.Tag)
-		r.Recorder.Event(release, "Normal", "MigrationApplied",
-			"Migration Job "+job.Name+" completed successfully for tag "+release.Spec.Tag)
+		r.Recorder.Eventf(release, nil, "Normal", "MigrationApplied", "Reconcile",
+			"Migration Job %s completed successfully for tag %s", job.Name, release.Spec.Tag)
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseApplied
@@ -120,8 +120,8 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// Check if the Job failed.
 	if isJobFailed(&job) {
 		log.Info("Migration Job failed", "job", job.Name)
-		r.Recorder.Event(release, "Warning", "MigrationFailed",
-			"Migration Job "+job.Name+" failed")
+		r.Recorder.Eventf(release, nil, "Warning", "MigrationFailed", "Reconcile",
+			"Migration Job %s failed", job.Name)
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseFailed
@@ -153,8 +153,8 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	}
 
 	log.Info("Created migration Job", "job", job.Name, "tag", release.Spec.Tag)
-	r.Recorder.Event(release, "Normal", "MigrationStarted",
-		"Created migration Job "+job.Name+" for tag "+release.Spec.Tag)
+	r.Recorder.Eventf(release, nil, "Normal", "MigrationStarted", "Reconcile",
+		"Created migration Job %s for tag %s", job.Name, release.Spec.Tag)
 
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning

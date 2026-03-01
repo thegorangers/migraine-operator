@@ -81,7 +81,7 @@ func main() {
 	if err := (&controller.MigraineReleaseReconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("migrainerelease-controller"),
+		Recorder: mgr.GetEventRecorder("migrainerelease-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "MigraineRelease")
 		os.Exit(1)
