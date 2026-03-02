@@ -1,1 +1,1 @@
-defaultBaseImage: gcr.dev/distroless/static:nonroot
+defaultBaseImage: gcr.io/distroless/static:nonroot
