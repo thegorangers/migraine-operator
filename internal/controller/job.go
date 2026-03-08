@@ -12,12 +12,49 @@ import (
 func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 	backoffLimit := int32(0)
 
-	sourcePath := release.Spec.Source.Path
-	if sourcePath == "" {
-		sourcePath = "/migrations"
+	var initContainers []corev1.Container
+	var volumes []corev1.Volume
+	migrationsMount := corev1.VolumeMount{Name: "migrations", MountPath: "/work/migrations"}
+
+	if release.Spec.Source.ConfigMapRef != nil {
+		// ConfigMap mode: mount ConfigMap as volume directly.
+		volumes = []corev1.Volume{{
+			Name: "migrations",
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: release.Spec.Source.ConfigMapRef.Name,
+					},
+				},
+			},
+		}}
+	} else {
+		// Image mode: initContainer copies migrations from app image.
+		sourcePath := release.Spec.Source.Path
+		if sourcePath == "" {
+			sourcePath = "/migrations"
+		}
+		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
+
+		initContainers = []corev1.Container{{
+			Name:         "copy-migrations",
+			Image:        appImage,
+			Command:      []string{"cp", "-r", sourcePath, "/work/migrations"},
+			VolumeMounts: []corev1.VolumeMount{migrationsMount},
+		}}
+		volumes = []corev1.Volume{{
+			Name: "migrations",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		}}
 	}
 
-	appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
+	// Convert imagePullSecrets.
+	var pullSecrets []corev1.LocalObjectReference
+	for _, name := range release.Spec.ImagePullSecrets {
+		pullSecrets = append(pullSecrets, corev1.LocalObjectReference{Name: name})
+	}
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -26,62 +63,39 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 			Labels: map[string]string{
 				"migraine.thegorangers.com/release": release.Name,
 			},
-			OwnerReferences: []metav1.OwnerReference{
-				{
-					APIVersion: migrav1alpha1.GroupVersion.String(),
-					Kind:       "MigraineRelease",
-					Name:       release.Name,
-					UID:        release.UID,
-					Controller: ptrBool(true),
-				},
-			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1alpha1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptrBool(true),
+			}},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: &backoffLimit,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					InitContainers: []corev1.Container{
-						{
-							Name:    "copy-migrations",
-							Image:   appImage,
-							Command: []string{"cp", "-r", sourcePath, "/work/migrations"},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: "migrations", MountPath: "/work/migrations"},
-							},
-						},
-					},
-					Containers: []corev1.Container{
-						{
-							Name:  "migraine",
-							Image: release.Spec.MigraineImage,
-							Args:  []string{"apply", "--yes", "-d", "/work/migrations", "--tag", release.Spec.Tag},
-							Env: []corev1.EnvVar{
-								{
-									Name: "MIGRAINE_DSN",
-									ValueFrom: &corev1.EnvVarSource{
-										SecretKeyRef: &corev1.SecretKeySelector{
-											LocalObjectReference: corev1.LocalObjectReference{
-												Name: release.Spec.DSN.SecretRef.Name,
-											},
-											Key: release.Spec.DSN.SecretRef.Key,
-										},
+					RestartPolicy:    corev1.RestartPolicyNever,
+					ImagePullSecrets: pullSecrets,
+					InitContainers:   initContainers,
+					Containers: []corev1.Container{{
+						Name:  "migraine",
+						Image: release.Spec.MigraineImage,
+						Args:  []string{"apply", "--yes", "-d", "/work/migrations", "--tag", release.Spec.Tag},
+						Env: []corev1.EnvVar{{
+							Name: "MIGRAINE_DSN",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{
+										Name: release.Spec.DSN.SecretRef.Name,
 									},
+									Key: release.Spec.DSN.SecretRef.Key,
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{Name: "migrations", MountPath: "/work/migrations"},
-							},
-						},
-					},
-					Volumes: []corev1.Volume{
-						{
-							Name: "migrations",
-							VolumeSource: corev1.VolumeSource{
-								EmptyDir: &corev1.EmptyDirVolumeSource{},
-							},
-						},
-					},
+						}},
+						VolumeMounts: []corev1.VolumeMount{migrationsMount},
+					}},
+					Volumes: volumes,
 				},
 			},
 		},

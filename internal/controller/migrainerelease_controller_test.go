@@ -219,6 +219,7 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
 	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, "v1.2.0", updated.Status.CurrentTag, "should record failed tag")
 }
 
 func TestReconcile_NotFound_NoError(t *testing.T) {
@@ -344,4 +345,248 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
 	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+}
+
+func TestReconcile_ConfigMapSource_NoInitContainer(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-cm-source",
+			Namespace: "default",
+			UID:       "uid-cm-source",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v1.0.0",
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+	}
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Data: map[string]string{
+			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
+			"migraine.yaml":          "version: 1",
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, migrationsCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-cm-source", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0)
+
+	// Verify Job created without init containers
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1)
+
+	job := jobList.Items[0]
+	assert.Empty(t, job.Spec.Template.Spec.InitContainers)
+
+	// Verify ConfigMap volume
+	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
+	assert.NotNil(t, job.Spec.Template.Spec.Volumes[0].ConfigMap)
+	assert.Equal(t, "svc-migrations", job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
+}
+
+func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Data: map[string]string{
+			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
+		},
+	}
+
+	// Compute expected hash.
+	expectedHash := hashConfigMapData(migrationsCM.Data)
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-skip",
+			Namespace: "default",
+			UID:       "uid-skip",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v1.0.0",
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+		Status: migrav1alpha1.MigraineReleaseStatus{
+			Phase:          migrav1alpha1.PhaseApplied,
+			CurrentTag:     "v1.0.0",
+			MigrationsHash: expectedHash,
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, migrationsCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-skip", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter, "should not requeue — nothing changed")
+
+	// Verify no Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	assert.Empty(t, jobList.Items)
+}
+
+func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Data: map[string]string{
+			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
+			"002_add_email.up.sql":    "ALTER TABLE users ADD COLUMN email TEXT;",
+		},
+	}
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-rerun",
+			Namespace: "default",
+			UID:       "uid-rerun",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v1.0.0",
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+		Status: migrav1alpha1.MigraineReleaseStatus{
+			Phase:          migrav1alpha1.PhaseApplied,
+			CurrentTag:     "v1.0.0",
+			MigrationsHash: "sha256:old-hash-that-do", // Old hash
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, migrationsCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-rerun", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue — migrations changed")
+
+	// Verify Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1)
+}
+
+func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
+	release := newTestRelease()
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:      migrav1alpha1.PhaseFailed,
+		CurrentTag: "v1.2.0",
+		JobName:    "test-migrations-migrate-fail",
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter, "should NOT requeue — same tag, failed")
+
+	// Verify no new Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	assert.Empty(t, jobList.Items, "should NOT create new Job for same failed tag")
+}
+
+func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Tag = "v2.0.0" // New tag
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:      migrav1alpha1.PhaseFailed,
+		CurrentTag: "v1.2.0", // Old failed tag
+		JobName:    "test-migrations-migrate-fail",
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue — new tag")
+
+	// Verify new Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	assert.Len(t, jobList.Items, 1, "should create new Job for new tag")
+}
+
+func TestHashConfigMapData_Deterministic(t *testing.T) {
+	data := map[string]string{
+		"b.sql": "SELECT 2;",
+		"a.sql": "SELECT 1;",
+	}
+
+	hash1 := hashConfigMapData(data)
+	hash2 := hashConfigMapData(data)
+	assert.Equal(t, hash1, hash2, "hash should be deterministic")
+	assert.True(t, len(hash1) > 0)
 }

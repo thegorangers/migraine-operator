@@ -43,13 +43,28 @@ const (
 )
 
 // SourceSpec defines where to find migration files.
+// Either image or configMapRef must be set (mutually exclusive).
 type SourceSpec struct {
 	// image is the container image that contains migration files.
-	// +kubebuilder:validation:Required
-	Image string `json:"image"`
+	// Mutually exclusive with configMapRef.
+	// +optional
+	Image string `json:"image,omitempty"`
 	// path is the directory inside the image where migration files are located.
+	// Only used with image source.
 	// +kubebuilder:default="/migrations"
 	Path string `json:"path,omitempty"`
+	// configMapRef references a ConfigMap containing migration files.
+	// Keys are filenames, values are file contents.
+	// Mutually exclusive with image.
+	// +optional
+	ConfigMapRef *ConfigMapRef `json:"configMapRef,omitempty"`
+}
+
+// ConfigMapRef is a reference to a ConfigMap.
+type ConfigMapRef struct {
+	// name is the name of the ConfigMap.
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
 }
 
 // SecretKeyRef is a reference to a specific key in a Kubernetes Secret.
@@ -105,6 +120,9 @@ type MigraineReleaseSpec struct {
 	// dsn defines how to obtain the database connection string.
 	// +kubebuilder:validation:Required
 	DSN DSNSpec `json:"dsn"`
+	// imagePullSecrets are names of Secrets for pulling container images.
+	// +optional
+	ImagePullSecrets []string `json:"imagePullSecrets,omitempty"`
 }
 
 // MigraineReleaseStatus defines the observed state of MigraineRelease.
@@ -122,6 +140,9 @@ type MigraineReleaseStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// jobName is the name of the currently running or last completed Job.
 	JobName string `json:"jobName,omitempty"`
+	// migrationsHash is the hash of migration files from the last successful run.
+	// Used to skip no-op migrations when source is a ConfigMap.
+	MigrationsHash string `json:"migrationsHash,omitempty"`
 }
 
 // +kubebuilder:object:root=true

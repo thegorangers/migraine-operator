@@ -72,6 +72,12 @@ spec:
                 required:
                 - secretRef
                 type: object
+              imagePullSecrets:
+                description: imagePullSecrets are names of Secrets for pulling container
+                  images.
+                items:
+                  type: string
+                type: array
               migraineImage:
                 default: ghcr.io/thegorangers/migraine:alpine
                 description: migraineImage is the migraine CLI image used to run migrations.
@@ -79,17 +85,29 @@ spec:
               source:
                 description: source defines where to find migration files.
                 properties:
+                  configMapRef:
+                    description: |-
+                      configMapRef references a ConfigMap containing migration files.
+                      Keys are filenames, values are file contents.
+                      Mutually exclusive with image.
+                    properties:
+                      name:
+                        description: name is the name of the ConfigMap.
+                        type: string
+                    required:
+                    - name
+                    type: object
                   image:
-                    description: image is the container image that contains migration
-                      files.
+                    description: |-
+                      image is the container image that contains migration files.
+                      Mutually exclusive with configMapRef.
                     type: string
                   path:
                     default: /migrations
-                    description: path is the directory inside the image where migration
-                      files are located.
+                    description: |-
+                      path is the directory inside the image where migration files are located.
+                      Only used with image source.
                     type: string
-                required:
-                - image
                 type: object
               tag:
                 description: |-
@@ -195,6 +213,11 @@ spec:
               lastTransitionTime:
                 description: lastTransitionTime is the last time the phase transitioned.
                 format: date-time
+                type: string
+              migrationsHash:
+                description: |-
+                  migrationsHash is the hash of migration files from the last successful run.
+                  Used to skip no-op migrations when source is a ConfigMap.
                 type: string
               phase:
                 description: phase is the current phase of the release.

@@ -18,6 +18,9 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"sort"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -71,7 +74,6 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	tag, err := resolveTag(ctx, r.Client, &release)
 	if err != nil {
 		log.Error(err, "Failed to resolve tag")
-		// Set Failed status but requeue to retry (ConfigMap might appear later).
 		_ = r.updateStatus(ctx, &release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseFailed
 			setCondition(s, metav1.Condition{
@@ -85,25 +87,47 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{RequeueAfter: requeueInterval}, nil
 	}
 
-	// 3. No-op: tag matches current and phase is Applied.
-	if tag == release.Status.CurrentTag && release.Status.Phase == migrainev1alpha1.PhaseApplied {
-		log.Info("Tag matches current, nothing to do", "tag", tag)
-		return ctrl.Result{}, nil
+	// 3. Compute migrations hash (for ConfigMap source).
+	migrationsHash := ""
+	if release.Spec.Source.ConfigMapRef != nil {
+		hash, err := r.computeMigrationsHash(ctx, &release)
+		if err != nil {
+			log.Error(err, "Failed to compute migrations hash")
+			return ctrl.Result{RequeueAfter: requeueInterval}, nil
+		}
+		migrationsHash = hash
 	}
 
-	// 4. Job running: check its status.
+	// 4. No-op: tag and migrations unchanged.
+	if tag == release.Status.CurrentTag {
+		hashUnchanged := migrationsHash == "" || migrationsHash == release.Status.MigrationsHash
+
+		if release.Status.Phase == migrainev1alpha1.PhaseApplied && hashUnchanged {
+			log.Info("Tag matches current, nothing to do", "tag", tag)
+			return ctrl.Result{}, nil
+		}
+
+		// Don't retry failed migrations for the same tag+hash — wait for a change.
+		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged {
+			log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
+			return ctrl.Result{}, nil
+		}
+	}
+
+	// 5. Job running: check its status.
 	if release.Status.Phase == migrainev1alpha1.PhaseRunning && release.Status.JobName != "" {
-		return r.reconcileRunningJob(ctx, &release, tag)
+		return r.reconcileRunningJob(ctx, &release, tag, migrationsHash)
 	}
 
-	// 5. Tag changed or first run: create a new migration Job.
-	return r.reconcileNewTag(ctx, &release, tag)
+	// 6. Tag changed or first run: create a new migration Job.
+	return r.reconcileNewTag(ctx, &release, tag, migrationsHash)
 }
 
 func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
+	migrationsHash string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -114,7 +138,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	}, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Info("Job not found, will re-create", "job", release.Status.JobName)
-			return r.reconcileNewTag(ctx, release, tag)
+			return r.reconcileNewTag(ctx, release, tag, migrationsHash)
 		}
 
 		return ctrl.Result{}, err
@@ -129,6 +153,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseApplied
 			s.CurrentTag = tag
+			s.MigrationsHash = migrationsHash
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionTrue,
@@ -147,6 +172,8 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseFailed
+			s.CurrentTag = tag
+			s.MigrationsHash = migrationsHash
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
@@ -167,6 +194,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
+	migrationsHash string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -198,6 +226,38 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	}
 
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
+}
+
+// computeMigrationsHash returns a SHA-256 hash of the migrations ConfigMap data.
+func (r *MigraineReleaseReconciler) computeMigrationsHash(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) (string, error) {
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, types.NamespacedName{
+		Name:      release.Spec.Source.ConfigMapRef.Name,
+		Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return "", fmt.Errorf("migrations ConfigMap %q not found: %w", release.Spec.Source.ConfigMapRef.Name, err)
+	}
+
+	return hashConfigMapData(cm.Data), nil
+}
+
+// hashConfigMapData produces a deterministic hash of ConfigMap data.
+func hashConfigMapData(data map[string]string) string {
+	keys := make([]string, 0, len(data))
+	for k := range data {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	h := sha256.New()
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%s\n", k, data[k])
+	}
+
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))[:24]
 }
 
 func (r *MigraineReleaseReconciler) updateStatus(
@@ -256,7 +316,8 @@ func (r *MigraineReleaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// configMapToReleases maps a ConfigMap change to the MigraineReleases that reference it via tagFrom.
+// configMapToReleases maps a ConfigMap change to MigraineReleases that reference it
+// (via tagFrom.configMapKeyRef or source.configMapRef).
 func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj client.Object) []ctrl.Request {
 	cm, ok := obj.(*corev1.ConfigMap)
 	if !ok {
@@ -270,7 +331,16 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 
 	var requests []ctrl.Request
 	for _, rel := range releaseList.Items {
+		match := false
+		// Tag ConfigMap changed.
 		if rel.Spec.TagFrom != nil && rel.Spec.TagFrom.ConfigMapKeyRef.Name == cm.Name {
+			match = true
+		}
+		// Migrations ConfigMap changed.
+		if rel.Spec.Source.ConfigMapRef != nil && rel.Spec.Source.ConfigMapRef.Name == cm.Name {
+			match = true
+		}
+		if match {
 			requests = append(requests, ctrl.Request{
 				NamespacedName: types.NamespacedName{
 					Name:      rel.Name,
@@ -282,3 +352,4 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 
 	return requests
 }
+

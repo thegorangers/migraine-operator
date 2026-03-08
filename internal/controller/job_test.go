@@ -34,7 +34,7 @@ func newTestRelease() *migrav1alpha1.MigraineRelease {
 	}
 }
 
-func TestBuildMigrationJob(t *testing.T) {
+func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	release := newTestRelease()
 	job := buildMigrationJob(release)
 
@@ -68,9 +68,56 @@ func TestBuildMigrationJob(t *testing.T) {
 	assert.Equal(t, "my-db-creds", mainC.Env[0].ValueFrom.SecretKeyRef.Name)
 	assert.Equal(t, "dsn", mainC.Env[0].ValueFrom.SecretKeyRef.Key)
 
-	// Shared volume
+	// EmptyDir volume for image mode
 	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
 	assert.Equal(t, "migrations", job.Spec.Template.Spec.Volumes[0].Name)
+	assert.NotNil(t, job.Spec.Template.Spec.Volumes[0].EmptyDir)
+}
+
+func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-cm",
+			Namespace: "default",
+			UID:       "uid-cm",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v2.0.0",
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+	}
+
+	job := buildMigrationJob(release)
+
+	// No init containers for ConfigMap mode
+	assert.Empty(t, job.Spec.Template.Spec.InitContainers)
+
+	// ConfigMap volume
+	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
+	vol := job.Spec.Template.Spec.Volumes[0]
+	assert.Equal(t, "migrations", vol.Name)
+	require.NotNil(t, vol.ConfigMap)
+	assert.Equal(t, "my-migrations", vol.ConfigMap.Name)
+
+	// Main container
+	mainC := job.Spec.Template.Spec.Containers[0]
+	assert.Contains(t, mainC.Args, "v2.0.0")
+}
+
+func TestBuildMigrationJob_ImagePullSecrets(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.ImagePullSecrets = []string{"gitlab-registry", "ghcr-pull-secret"}
+	job := buildMigrationJob(release)
+
+	require.Len(t, job.Spec.Template.Spec.ImagePullSecrets, 2)
+	assert.Equal(t, "gitlab-registry", job.Spec.Template.Spec.ImagePullSecrets[0].Name)
+	assert.Equal(t, "ghcr-pull-secret", job.Spec.Template.Spec.ImagePullSecrets[1].Name)
 }
 
 func TestBuildMigrationJob_DefaultPath(t *testing.T) {
