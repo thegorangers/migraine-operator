@@ -302,7 +302,8 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 	assert.Equal(t, "registry.example.com/svc:v3.0.0", initC.Image)
 
 	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
-	assert.Contains(t, mainC.Args, "v3.0.0")
+	assert.NotContains(t, mainC.Args, "--tag")
+	assert.Contains(t, mainC.Args, "apply")
 }
 
 func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
@@ -347,7 +348,7 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
 }
 
-func TestReconcile_ConfigMapSource_NoInitContainer(t *testing.T) {
+func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 	release := &migrav1alpha1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cm-source",
@@ -389,19 +390,23 @@ func TestReconcile_ConfigMapSource_NoInitContainer(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.RequeueAfter > 0)
 
-	// Verify Job created without init containers
+	// Verify Job created with untar initContainer
 	var jobList batchv1.JobList
 	err = cl.List(context.Background(), &jobList)
 	require.NoError(t, err)
 	require.Len(t, jobList.Items, 1)
 
 	job := jobList.Items[0]
-	assert.Empty(t, job.Spec.Template.Spec.InitContainers)
+	require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
+	assert.Equal(t, "untar-migrations", job.Spec.Template.Spec.InitContainers[0].Name)
 
-	// Verify ConfigMap volume
-	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
+	// Verify two volumes: ConfigMap (raw) + EmptyDir (extracted)
+	require.Len(t, job.Spec.Template.Spec.Volumes, 2)
+	assert.Equal(t, "migrations-raw", job.Spec.Template.Spec.Volumes[0].Name)
 	assert.NotNil(t, job.Spec.Template.Spec.Volumes[0].ConfigMap)
 	assert.Equal(t, "svc-migrations", job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
+	assert.Equal(t, "migrations", job.Spec.Template.Spec.Volumes[1].Name)
+	assert.NotNil(t, job.Spec.Template.Spec.Volumes[1].EmptyDir)
 }
 
 func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {

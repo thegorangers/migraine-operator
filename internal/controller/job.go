@@ -17,15 +17,33 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 	migrationsMount := corev1.VolumeMount{Name: "migrations", MountPath: "/work/migrations"}
 
 	if release.Spec.Source.ConfigMapRef != nil {
-		// ConfigMap mode: mount ConfigMap as volume directly.
-		volumes = []corev1.Volume{{
-			Name: "migrations",
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: release.Spec.Source.ConfigMapRef.Name,
+		// ConfigMap mode: CI stores a base64-encoded tar of the migrations directory
+		// in the "migrations.tar.b64" key. An initContainer decodes and extracts it.
+		volumes = []corev1.Volume{
+			{
+				Name: "migrations-raw",
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: release.Spec.Source.ConfigMapRef.Name,
+						},
 					},
 				},
+			},
+			{
+				Name: "migrations",
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
+		}
+		initContainers = []corev1.Container{{
+			Name:    "untar-migrations",
+			Image:   "busybox:1.37",
+			Command: []string{"sh", "-c", "base64 -d /raw/migrations.tar.b64 | tar -xf - -C /work/migrations"},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
+				migrationsMount,
 			},
 		}}
 	} else {
@@ -81,7 +99,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 					Containers: []corev1.Container{{
 						Name:  "migraine",
 						Image: release.Spec.MigraineImage,
-						Args:  []string{"apply", "--yes", "-d", "/work/migrations", "--tag", release.Spec.Tag},
+						Args:  []string{"apply", "--yes", "-d", "/work/migrations"},
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{

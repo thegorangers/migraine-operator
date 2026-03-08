@@ -59,8 +59,10 @@ func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	mainC := job.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, "migraine", mainC.Name)
 	assert.Equal(t, "ghcr.io/thegorangers/migraine:alpine", mainC.Image)
-	assert.Contains(t, mainC.Args, "--tag")
-	assert.Contains(t, mainC.Args, "v1.2.0")
+	assert.Contains(t, mainC.Args, "apply")
+	assert.Contains(t, mainC.Args, "--yes")
+	assert.Contains(t, mainC.Args, "-d")
+	assert.NotContains(t, mainC.Args, "--tag")
 
 	// DSN from secret
 	require.Len(t, mainC.Env, 1)
@@ -95,19 +97,30 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 
 	job := buildMigrationJob(release)
 
-	// No init containers for ConfigMap mode
-	assert.Empty(t, job.Spec.Template.Spec.InitContainers)
+	// InitContainer untars migrations from ConfigMap
+	require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
+	initC := job.Spec.Template.Spec.InitContainers[0]
+	assert.Equal(t, "untar-migrations", initC.Name)
+	assert.Equal(t, "busybox:1.37", initC.Image)
+	assert.Contains(t, initC.Command[2], "base64 -d")
+	assert.Contains(t, initC.Command[2], "tar -xf")
+	require.Len(t, initC.VolumeMounts, 2)
+	assert.Equal(t, "migrations-raw", initC.VolumeMounts[0].Name)
+	assert.True(t, initC.VolumeMounts[0].ReadOnly)
+	assert.Equal(t, "migrations", initC.VolumeMounts[1].Name)
 
-	// ConfigMap volume
-	require.Len(t, job.Spec.Template.Spec.Volumes, 1)
-	vol := job.Spec.Template.Spec.Volumes[0]
-	assert.Equal(t, "migrations", vol.Name)
-	require.NotNil(t, vol.ConfigMap)
-	assert.Equal(t, "my-migrations", vol.ConfigMap.Name)
+	// Two volumes: ConfigMap (raw) + EmptyDir (extracted)
+	require.Len(t, job.Spec.Template.Spec.Volumes, 2)
+	assert.Equal(t, "migrations-raw", job.Spec.Template.Spec.Volumes[0].Name)
+	require.NotNil(t, job.Spec.Template.Spec.Volumes[0].ConfigMap)
+	assert.Equal(t, "my-migrations", job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
+	assert.Equal(t, "migrations", job.Spec.Template.Spec.Volumes[1].Name)
+	require.NotNil(t, job.Spec.Template.Spec.Volumes[1].EmptyDir)
 
 	// Main container
 	mainC := job.Spec.Template.Spec.Containers[0]
-	assert.Contains(t, mainC.Args, "v2.0.0")
+	assert.NotContains(t, mainC.Args, "--tag")
+	assert.Contains(t, mainC.Args, "apply")
 }
 
 func TestBuildMigrationJob_ImagePullSecrets(t *testing.T) {
