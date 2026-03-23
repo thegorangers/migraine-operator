@@ -82,6 +82,27 @@ spec:
                 default: ghcr.io/thegorangers/migraine:alpine
                 description: migraineImage is the migraine CLI image used to run migrations.
                 type: string
+              migrationTagFrom:
+                description: |-
+                  migrationTagFrom reads the migration changelog tag from an external source (e.g. ConfigMap).
+                  Used to pass --tag to migraine CLI for declarative forward/rollback.
+                properties:
+                  configMapKeyRef:
+                    description: configMapKeyRef reads the tag from a ConfigMap key.
+                    properties:
+                      key:
+                        description: key is the key within the ConfigMap data.
+                        type: string
+                      name:
+                        description: name is the name of the ConfigMap.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - configMapKeyRef
+                type: object
               source:
                 description: source defines where to find migration files.
                 properties:

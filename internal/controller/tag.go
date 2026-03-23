@@ -42,3 +42,28 @@ func resolveTag(ctx context.Context, cl client.Reader, release *migrav1alpha1.Mi
 
 	return tag, nil
 }
+
+// resolveMigrationTag returns the migration changelog tag for a MigraineRelease.
+// It reads from spec.migrationTagFrom.configMapKeyRef. Returns "" if not configured.
+func resolveMigrationTag(ctx context.Context, cl client.Reader, release *migrav1alpha1.MigraineRelease) (string, error) {
+	if release.Spec.MigrationTagFrom == nil {
+		return "", nil
+	}
+
+	ref := release.Spec.MigrationTagFrom.ConfigMapKeyRef
+
+	var cm corev1.ConfigMap
+	if err := cl.Get(ctx, types.NamespacedName{
+		Name:      ref.Name,
+		Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return "", fmt.Errorf("failed to get ConfigMap %s: %w", ref.Name, err)
+	}
+
+	val, ok := cm.Data[ref.Key]
+	if !ok || val == "" {
+		return "", nil
+	}
+
+	return val, nil
+}

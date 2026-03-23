@@ -87,7 +87,14 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{RequeueAfter: requeueInterval}, nil
 	}
 
-	// 3. Compute migrations hash (for ConfigMap source).
+	// 3. Resolve the migration tag (for --tag flag).
+	migrationTag, err := resolveMigrationTag(ctx, r.Client, &release)
+	if err != nil {
+		log.Info("Failed to resolve migration tag, proceeding without --tag", "error", err)
+		migrationTag = ""
+	}
+
+	// 4. Compute migrations hash (for ConfigMap source).
 	migrationsHash := ""
 	if release.Spec.Source.ConfigMapRef != nil {
 		hash, err := r.computeMigrationsHash(ctx, &release)
@@ -98,7 +105,7 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		migrationsHash = hash
 	}
 
-	// 4. No-op: tag and migrations unchanged.
+	// 5. No-op: tag and migrations unchanged.
 	if tag == release.Status.CurrentTag {
 		hashUnchanged := migrationsHash == "" || migrationsHash == release.Status.MigrationsHash
 
@@ -114,13 +121,13 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 	}
 
-	// 5. Job running: check its status.
+	// 6. Job running: check its status.
 	if release.Status.Phase == migrainev1alpha1.PhaseRunning && release.Status.JobName != "" {
-		return r.reconcileRunningJob(ctx, &release, tag, migrationsHash)
+		return r.reconcileRunningJob(ctx, &release, tag, migrationsHash, migrationTag)
 	}
 
-	// 6. Tag changed or first run: create a new migration Job.
-	return r.reconcileNewTag(ctx, &release, tag, migrationsHash)
+	// 7. Tag changed or first run: create a new migration Job.
+	return r.reconcileNewTag(ctx, &release, tag, migrationsHash, migrationTag)
 }
 
 func (r *MigraineReleaseReconciler) reconcileRunningJob(
@@ -128,6 +135,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
 	migrationsHash string,
+	migrationTag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -138,7 +146,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	}, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Info("Job not found, will re-create", "job", release.Status.JobName)
-			return r.reconcileNewTag(ctx, release, tag, migrationsHash)
+			return r.reconcileNewTag(ctx, release, tag, migrationsHash, migrationTag)
 		}
 
 		return ctrl.Result{}, err
@@ -195,13 +203,14 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
 	migrationsHash string,
+	migrationTag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
-	job := buildMigrationJob(release)
+	job := buildMigrationJob(release, migrationTag)
 	if err := r.Create(ctx, job); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -334,6 +343,10 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 		match := false
 		// Tag ConfigMap changed.
 		if rel.Spec.TagFrom != nil && rel.Spec.TagFrom.ConfigMapKeyRef.Name == cm.Name {
+			match = true
+		}
+		// Migration tag ConfigMap changed.
+		if rel.Spec.MigrationTagFrom != nil && rel.Spec.MigrationTagFrom.ConfigMapKeyRef.Name == cm.Name {
 			match = true
 		}
 		// Migrations ConfigMap changed.

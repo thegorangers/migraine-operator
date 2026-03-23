@@ -584,6 +584,216 @@ func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
 	assert.Len(t, jobList.Items, 1, "should create new Job for new tag")
 }
 
+func TestReconcile_MigrationTagFrom_PassesTagToJob(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-migration-tag",
+			Namespace: "default",
+			UID:       "uid-migration-tag",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v1.0.0",
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-migration-tag",
+					Key:  "migrationTag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				Image: "registry.example.com/svc",
+				Path:  "/migrations",
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migration-tag", Namespace: "default"},
+		Data:       map[string]string{"migrationTag": "v0.5.0"},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, cm).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-migration-tag", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue")
+
+	// Verify Job was created with --tag flag
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1)
+
+	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
+	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations", "--tag", "v0.5.0"}, mainC.Args)
+}
+
+func TestReconcile_NoMigrationTagFrom_NoTagFlag(t *testing.T) {
+	release := newTestRelease()
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue")
+
+	// Verify Job was created WITHOUT --tag flag
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1)
+
+	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
+	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations"}, mainC.Args)
+	assert.NotContains(t, mainC.Args, "--tag")
+}
+
+func TestReconcile_MigrationTagFrom_ConfigMapMissing_ProceedsWithoutTag(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mt-missing",
+			Namespace: "default",
+			UID:       "uid-mt-missing",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag: "v1.0.0",
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "nonexistent-cm",
+					Key:  "migrationTag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				Image: "registry.example.com/svc",
+				Path:  "/migrations",
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-missing", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue — proceeds without --tag")
+
+	// Verify Job was created WITHOUT --tag flag (graceful fallback)
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1)
+
+	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
+	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations"}, mainC.Args)
+	assert.NotContains(t, mainC.Args, "--tag")
+}
+
+func TestResolveMigrationTag_NilMigrationTagFrom(t *testing.T) {
+	release := newTestRelease()
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	tag, err := resolveMigrationTag(context.Background(), cl, release)
+	require.NoError(t, err)
+	assert.Equal(t, "", tag)
+}
+
+func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-resolve-mt",
+			Namespace: "default",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "mt-cm",
+					Key:  "tag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{Image: "img"},
+			DSN:    migrav1alpha1.DSNSpec{SecretRef: migrav1alpha1.SecretKeyRef{Name: "s", Key: "k"}},
+		},
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "mt-cm", Namespace: "default"},
+		Data:       map[string]string{"tag": "v2.0.0"},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
+
+	tag, err := resolveMigrationTag(context.Background(), cl, release)
+	require.NoError(t, err)
+	assert.Equal(t, "v2.0.0", tag)
+}
+
+func TestResolveMigrationTag_EmptyValue_ReturnsEmpty(t *testing.T) {
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-resolve-empty",
+			Namespace: "default",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "mt-cm",
+					Key:  "tag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{Image: "img"},
+			DSN:    migrav1alpha1.DSNSpec{SecretRef: migrav1alpha1.SecretKeyRef{Name: "s", Key: "k"}},
+		},
+	}
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "mt-cm", Namespace: "default"},
+		Data:       map[string]string{"tag": ""},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
+
+	tag, err := resolveMigrationTag(context.Background(), cl, release)
+	require.NoError(t, err)
+	assert.Equal(t, "", tag)
+}
+
 func TestHashConfigMapData_Deterministic(t *testing.T) {
 	data := map[string]string{
 		"b.sql": "SELECT 2;",

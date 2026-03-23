@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
+func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag string) *batchv1.Job {
 	backoffLimit := int32(0)
 
 	var initContainers []corev1.Container
@@ -99,7 +99,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 					Containers: []corev1.Container{{
 						Name:  "migraine",
 						Image: release.Spec.MigraineImage,
-						Args:  []string{"apply", "--yes", "-d", "/work/migrations"},
+						Args:  buildMigraineArgs(migrationTag),
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
@@ -118,6 +118,14 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 			},
 		},
 	}
+}
+
+func buildMigraineArgs(migrationTag string) []string {
+	args := []string{"apply", "--yes", "-d", "/work/migrations"}
+	if migrationTag != "" {
+		args = append(args, "--tag", migrationTag)
+	}
+	return args
 }
 
 func ptrBool(b bool) *bool {

@@ -111,6 +111,10 @@ type MigraineReleaseSpec struct {
 	// Mutually exclusive with tag.
 	// +optional
 	TagFrom *TagFrom `json:"tagFrom,omitempty"`
+	// migrationTagFrom reads the migration changelog tag from an external source (e.g. ConfigMap).
+	// Used to pass --tag to migraine CLI for declarative forward/rollback.
+	// +optional
+	MigrationTagFrom *TagFrom `json:"migrationTagFrom,omitempty"`
 	// source defines where to find migration files.
 	// +kubebuilder:validation:Required
 	Source SourceSpec `json:"source"`
