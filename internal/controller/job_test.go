@@ -62,8 +62,7 @@ func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	assert.Contains(t, mainC.Args, "apply")
 	assert.Contains(t, mainC.Args, "--yes")
 	assert.Contains(t, mainC.Args, "-d")
-	assert.Contains(t, mainC.Args, "--tag")
-	assert.Contains(t, mainC.Args, "v1.2.0")
+	assert.NotContains(t, mainC.Args, "--tag")
 
 	// DSN from secret
 	require.Len(t, mainC.Env, 1)
@@ -120,8 +119,7 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 
 	// Main container
 	mainC := job.Spec.Template.Spec.Containers[0]
-	assert.Contains(t, mainC.Args, "--tag")
-	assert.Contains(t, mainC.Args, "v2.0.0")
+	assert.NotContains(t, mainC.Args, "--tag")
 	assert.Contains(t, mainC.Args, "apply")
 }
 

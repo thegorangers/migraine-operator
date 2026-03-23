@@ -302,8 +302,7 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 	assert.Equal(t, "registry.example.com/svc:v3.0.0", initC.Image)
 
 	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
-	assert.Contains(t, mainC.Args, "--tag")
-	assert.Contains(t, mainC.Args, "v3.0.0")
+	assert.NotContains(t, mainC.Args, "--tag")
 	assert.Contains(t, mainC.Args, "apply")
 }
 

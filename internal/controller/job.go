@@ -99,7 +99,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 					Containers: []corev1.Container{{
 						Name:  "migraine",
 						Image: release.Spec.MigraineImage,
-						Args:  []string{"apply", "--yes", "-d", "/work/migrations", "--tag", release.Spec.Tag},
+						Args:  []string{"apply", "--yes", "-d", "/work/migrations"},
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
