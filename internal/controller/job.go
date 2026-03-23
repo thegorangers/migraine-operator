@@ -40,7 +40,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease) *batchv1.Job {
 		initContainers = []corev1.Container{{
 			Name:    "untar-migrations",
 			Image:   "busybox:1.37",
-			Command: []string{"sh", "-c", "base64 -d /raw/migrations.tar.b64 | tar -xf - -C /work/migrations"},
+			Command: []string{"sh", "-c", "base64 -d /raw/migrations.tar.b64 | tar -xf - -C /work/migrations && chmod -R 777 /work/migrations"},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
