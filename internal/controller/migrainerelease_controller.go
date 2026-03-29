@@ -119,6 +119,18 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{RequeueAfter: requeueInterval}, nil
 		}
 		migrationsHash = hash
+
+		// Cross-validate: if migrations ConfigMap has a "version" key,
+		// it must match migrationTag. Mismatch means ConfigMaps are being
+		// updated and we should wait for the next reconcile.
+		if migrationTag != "" {
+			cmVersion, err := r.getMigrationsConfigMapVersion(ctx, &release)
+			if err == nil && cmVersion != "" && cmVersion != migrationTag {
+				log.Info("Waiting for ConfigMaps to be consistent",
+					"migrationTag", migrationTag, "migrationsConfigMapVersion", cmVersion)
+				return ctrl.Result{RequeueAfter: requeueInterval}, nil
+			}
+		}
 	}
 
 	// 5. No-op: tag, migrationTag, and migrations unchanged.
@@ -269,6 +281,23 @@ func (r *MigraineReleaseReconciler) computeMigrationsHash(
 	}
 
 	return hashConfigMapData(cm.Data), nil
+}
+
+// getMigrationsConfigMapVersion reads the "version" key from the migrations ConfigMap.
+// CI sets this key alongside migrations.tar.b64 to enable cross-validation.
+func (r *MigraineReleaseReconciler) getMigrationsConfigMapVersion(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) (string, error) {
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, types.NamespacedName{
+		Name:      release.Spec.Source.ConfigMapRef.Name,
+		Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return "", err
+	}
+
+	return cm.Data["version"], nil
 }
 
 // hashConfigMapData produces a deterministic hash of ConfigMap data.
