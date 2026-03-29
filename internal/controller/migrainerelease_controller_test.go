@@ -670,7 +670,7 @@ func TestReconcile_NoMigrationTagFrom_NoTagFlag(t *testing.T) {
 	assert.NotContains(t, mainC.Args, "--tag")
 }
 
-func TestReconcile_MigrationTagFrom_ConfigMapMissing_ProceedsWithoutTag(t *testing.T) {
+func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 	release := &migrav1alpha1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-mt-missing",
@@ -710,17 +710,89 @@ func TestReconcile_MigrationTagFrom_ConfigMapMissing_ProceedsWithoutTag(t *testi
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0, "should requeue — proceeds without --tag")
+	assert.True(t, result.RequeueAfter > 0, "should requeue")
 
-	// Verify Job was created WITHOUT --tag flag (graceful fallback)
+	// Verify status is Failed with correct message.
+	var updated migrav1alpha1.MigraineRelease
+	err = cl.Get(context.Background(), req.NamespacedName, &updated)
+	require.NoError(t, err)
+	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	require.NotEmpty(t, updated.Status.Conditions)
+	assert.Contains(t, updated.Status.Conditions[0].Message, "migrationTag is empty")
+
+	// Verify no Job was created.
 	var jobList batchv1.JobList
 	err = cl.List(context.Background(), &jobList)
 	require.NoError(t, err)
-	require.Len(t, jobList.Items, 1)
+	assert.Empty(t, jobList.Items, "should NOT create Job when migrationTag is empty")
+}
 
-	mainC := jobList.Items[0].Spec.Template.Spec.Containers[0]
-	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations"}, mainC.Args)
-	assert.NotContains(t, mainC.Args, "--tag")
+func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
+	// imageCM has "tag" but NO "migrationTag" key
+	imageCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
+		Data:       map[string]string{"tag": "v1.0.0"},
+	}
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mt-empty",
+			Namespace: "default",
+			UID:       "uid-mt-empty",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			TagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "tag",
+				},
+			},
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "migrationTag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				Image: "registry.example.com/svc",
+				Path:  "/migrations",
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, imageCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-empty", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue")
+
+	// Verify status is Failed with correct message.
+	var updated migrav1alpha1.MigraineRelease
+	err = cl.Get(context.Background(), req.NamespacedName, &updated)
+	require.NoError(t, err)
+	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	require.NotEmpty(t, updated.Status.Conditions)
+	assert.Contains(t, updated.Status.Conditions[0].Message, "migrationTag is empty")
+
+	// Verify no Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	assert.Empty(t, jobList.Items, "should NOT create Job when migrationTag is empty")
 }
 
 func TestResolveMigrationTag_NilMigrationTagFrom(t *testing.T) {

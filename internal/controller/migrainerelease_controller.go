@@ -94,6 +94,22 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		migrationTag = ""
 	}
 
+	// Fail if migrationTagFrom is configured but tag is empty — prevents silent empty-tag revisions.
+	if release.Spec.MigrationTagFrom != nil && migrationTag == "" {
+		log.Error(nil, "migrationTagFrom configured but resolved tag is empty")
+		_ = r.updateStatus(ctx, &release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			s.Phase = migrainev1alpha1.PhaseFailed
+			setCondition(s, metav1.Condition{
+				Type:               migrainev1alpha1.ConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             "MigrationTagEmpty",
+				Message:            "migrationTag is empty — ensure changelog.yml has version and CI sets migrationTag in ConfigMap",
+				ObservedGeneration: release.Generation,
+			})
+		})
+		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+	}
+
 	// 4. Compute migrations hash (for ConfigMap source).
 	migrationsHash := ""
 	if release.Spec.Source.ConfigMapRef != nil {
