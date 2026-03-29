@@ -109,6 +109,10 @@ build: manifests generate fmt vet ## Build manager binary.
 run: manifests generate fmt vet ## Run a controller from your host.
 	go run ./cmd/main.go
 
+.PHONY: docker-build
+docker-build: ## Build docker image with the manager.
+	docker build -t ${IMG} .
+
 .PHONY: ko-build
 ko-build: ## Build and push multi-arch image with ko.
 	KO_DOCKER_REPO=$(KO_DOCKER_REPO) ko build ./cmd/ \
