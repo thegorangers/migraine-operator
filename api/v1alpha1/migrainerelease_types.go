@@ -147,6 +147,8 @@ type MigraineReleaseStatus struct {
 	// migrationsHash is the hash of migration files from the last successful run.
 	// Used to skip no-op migrations when source is a ConfigMap.
 	MigrationsHash string `json:"migrationsHash,omitempty"`
+	// currentMigrationTag is the migration changelog tag from the last successful run.
+	CurrentMigrationTag string `json:"currentMigrationTag,omitempty"`
 }
 
 // +kubebuilder:object:root=true
