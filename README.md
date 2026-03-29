@@ -4,10 +4,17 @@ K8s operator for atomic, GitOps-native database migrations. Runs [migraine](http
 
 ## How it works
 
-1. Define a `MigraineRelease` resource with `spec.tag` pointing to your app version
-2. GitOps tool (Flux/ArgoCD) updates `spec.tag` on each release
-3. Operator creates a Job that copies migrations from your app image and runs `migraine apply --tag <tag>`
-4. Status conditions report success/failure — Flux kstatus and ArgoCD health checks react accordingly
+1. Define a `MigraineRelease` resource with `tagFrom` and `migrationTagFrom` pointing to a ConfigMap
+2. CI deploy job updates the ConfigMap with the new image tag and migration tag (from `changelog.yml`)
+3. Operator detects ConfigMap change, creates a Job: `migraine apply --tag <migrationTag>`
+4. CLI applies forward migrations (up) or rollback (down) based on the tag vs DB state
+5. Status conditions report success/failure — Flux kstatus and ArgoCD health checks react accordingly
+
+### Forward deploy
+CI sets `migrationTag=v0.0.2` → operator creates Job → CLI applies new `.up.sql`, stores `.down.sql` in DB
+
+### Rollback
+CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sql` from DB → executes rollback → soft-deletes revisions
 
 ## Quick start
 
@@ -39,7 +46,53 @@ ArgoCD 2.6+ automatically reads standard `status.conditions` (`metav1.Condition`
 
 ## CRD Reference
 
-See [design doc](https://github.com/thegorangers/migraine/blob/master/docs/plans/2026-03-01-k8s-operator-design.md) for full CRD specification, controller reconciliation flow, and GitOps integration details.
+### Spec fields
+
+| Field | Description |
+|-------|-------------|
+| `tagFrom` | ConfigMap key with image tag (set by CI) |
+| `migrationTagFrom` | ConfigMap key with migration changelog version (for `--tag`). Enables rollback |
+| `source.configMapRef` | ConfigMap with migration files (tar+base64, uploaded by CI) |
+| `source.image` + `source.path` | Alternative: copy migrations from app image |
+| `dsn.secretRef` | Secret with database connection string |
+| `migraineImage` | migraine CLI image (default: `ghcr.io/thegorangers/migraine:alpine`) |
+| `imagePullSecrets` | Registry credentials |
+
+### Status fields
+
+| Field | Description |
+|-------|-------------|
+| `phase` | `Pending` → `Running` → `Applied` / `Failed` |
+| `currentTag` | Last processed image tag |
+| `currentMigrationTag` | Last processed migration tag (for skip-logic) |
+| `migrationsHash` | SHA-256 of last processed migrations ConfigMap |
+| `jobName` | Name of current/last migration Job |
+| `conditions[Ready]` | Standard K8s condition for Flux/ArgoCD health |
+
+See [design doc](https://github.com/thegorangers/migraine/blob/master/docs/plans/2026-03-01-k8s-operator-design.md) for controller reconciliation flow details.
+
+## Troubleshooting
+
+### MigrationTagEmpty
+
+Phase=Failed, reason `MigrationTagEmpty`: `migrationTagFrom` is configured but the ConfigMap key is missing or empty.
+
+**Fix:** Ensure `migrations/changelog.yml` has a `version:` field in the service repo, and redeploy.
+
+### Stuck in Pending
+
+MigraineRelease stays in Pending phase. This means the operator hasn't created a Job yet — usually because the migrations ConfigMap doesn't exist.
+
+**Fix:** Run a CI deploy, which uploads the migrations ConfigMap.
+
+### Migration Job failed
+
+Check the Job logs:
+```bash
+kubectl logs -n <namespace> job/<jobname> --all-containers
+```
+
+Common causes: SQL errors in migration files, database connection issues, permission errors.
 
 ## Development
 
