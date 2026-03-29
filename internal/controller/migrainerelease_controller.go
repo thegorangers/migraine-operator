@@ -105,17 +105,18 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		migrationsHash = hash
 	}
 
-	// 5. No-op: tag and migrations unchanged.
+	// 5. No-op: tag, migrationTag, and migrations unchanged.
 	if tag == release.Status.CurrentTag {
+		migrationTagUnchanged := migrationTag == release.Status.CurrentMigrationTag
 		hashUnchanged := migrationsHash == "" || migrationsHash == release.Status.MigrationsHash
 
-		if release.Status.Phase == migrainev1alpha1.PhaseApplied && hashUnchanged {
+		if release.Status.Phase == migrainev1alpha1.PhaseApplied && hashUnchanged && migrationTagUnchanged {
 			log.Info("Tag matches current, nothing to do", "tag", tag)
 			return ctrl.Result{}, nil
 		}
 
-		// Don't retry failed migrations for the same tag+hash — wait for a change.
-		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged {
+		// Don't retry failed migrations for the same tag+hash+migrationTag — wait for a change.
+		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged && migrationTagUnchanged {
 			log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
 			return ctrl.Result{}, nil
 		}
@@ -162,6 +163,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 			s.Phase = migrainev1alpha1.PhaseApplied
 			s.CurrentTag = tag
 			s.MigrationsHash = migrationsHash
+			s.CurrentMigrationTag = migrationTag
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionTrue,

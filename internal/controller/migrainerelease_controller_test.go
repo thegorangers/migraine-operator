@@ -805,3 +805,141 @@ func TestHashConfigMapData_Deterministic(t *testing.T) {
 	assert.Equal(t, hash1, hash2, "hash should be deterministic")
 	assert.True(t, len(hash1) > 0)
 }
+
+func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
+	imageCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
+		Data:       map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
+	}
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Data:       map[string]string{"migrations.tar.b64": "dGVzdAo="},
+	}
+	migrationsHash := hashConfigMapData(migrationsCM.Data)
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mt-changed",
+			Namespace: "default",
+			UID:       "uid-mt-changed",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			TagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "tag",
+				},
+			},
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "migrationTag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+		Status: migrav1alpha1.MigraineReleaseStatus{
+			Phase:               migrav1alpha1.PhaseApplied,
+			CurrentTag:          "v1.0.0",
+			MigrationsHash:      migrationsHash,
+			CurrentMigrationTag: "v0.0.1", // old, different from ConfigMap's "v0.0.2"
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, imageCM, migrationsCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-changed", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue — migrationTag changed")
+
+	// Verify Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1, "should create Job when migrationTag changed")
+}
+
+func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
+	imageCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
+		Data:       map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
+	}
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Data:       map[string]string{"migrations.tar.b64": "dGVzdAo="},
+	}
+	migrationsHash := hashConfigMapData(migrationsCM.Data)
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mt-failed",
+			Namespace: "default",
+			UID:       "uid-mt-failed",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			TagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "tag",
+				},
+			},
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+					Name: "svc-image",
+					Key:  "migrationTag",
+				},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+		Status: migrav1alpha1.MigraineReleaseStatus{
+			Phase:               migrav1alpha1.PhaseFailed,
+			CurrentTag:          "v1.0.0",
+			MigrationsHash:      migrationsHash,
+			CurrentMigrationTag: "v0.0.1", // old, different from ConfigMap's "v0.0.2"
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, imageCM, migrationsCM).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-failed", Namespace: "default"}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.True(t, result.RequeueAfter > 0, "should requeue — migrationTag changed even though phase is Failed")
+
+	// Verify Job was created.
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	require.Len(t, jobList.Items, 1, "should create Job when migrationTag changed despite Failed phase")
+}
