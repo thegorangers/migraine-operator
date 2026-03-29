@@ -370,7 +370,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
 		Data: map[string]string{
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
-			"migraine.yaml":          "version: 1",
+			"migraine.yaml":           "version: 1",
 		},
 	}
 

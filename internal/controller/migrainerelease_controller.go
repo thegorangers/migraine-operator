@@ -220,7 +220,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
-	migrationsHash string,
+	_ string, // migrationsHash — stored by reconcileRunningJob on success
 	migrationTag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -271,8 +271,6 @@ func (r *MigraineReleaseReconciler) computeMigrationsHash(
 	return hashConfigMapData(cm.Data), nil
 }
 
-
-
 // hashConfigMapData produces a deterministic hash of ConfigMap data.
 func hashConfigMapData(data map[string]string) string {
 	keys := make([]string, 0, len(data))
@@ -283,7 +281,7 @@ func hashConfigMapData(data map[string]string) string {
 
 	h := sha256.New()
 	for _, k := range keys {
-		fmt.Fprintf(h, "%s=%s\n", k, data[k])
+		_, _ = fmt.Fprintf(h, "%s=%s\n", k, data[k])
 	}
 
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))[:24]
@@ -385,4 +383,3 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 
 	return requests
 }
-

@@ -69,7 +69,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag stri
 	}
 
 	// Convert imagePullSecrets.
-	var pullSecrets []corev1.LocalObjectReference
+	pullSecrets := make([]corev1.LocalObjectReference, 0, len(release.Spec.ImagePullSecrets))
 	for _, name := range release.Spec.ImagePullSecrets {
 		pullSecrets = append(pullSecrets, corev1.LocalObjectReference{Name: name})
 	}
