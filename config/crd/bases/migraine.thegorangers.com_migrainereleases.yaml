@@ -224,6 +224,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              currentMigrationTag:
+                description: currentMigrationTag is the migration changelog tag from
+                  the last successful run.
+                type: string
               currentTag:
                 description: currentTag is the tag that was last successfully applied.
                 type: string
