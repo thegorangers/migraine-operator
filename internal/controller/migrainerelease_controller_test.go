@@ -60,7 +60,7 @@ func TestReconcile_NewRelease_CreatesJob(t *testing.T) {
 	err = cl.List(context.Background(), &jobList)
 	require.NoError(t, err)
 	require.Len(t, jobList.Items, 1)
-	assert.Contains(t, jobList.Items[0].GenerateName, "test-migrations-migrate-")
+	assert.Contains(t, jobList.Items[0].Name, "test-migrations-migrate-")
 
 	// Verify status was updated.
 	var updated migrav1alpha1.MigraineRelease
@@ -68,6 +68,70 @@ func TestReconcile_NewRelease_CreatesJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
 	assert.NotEmpty(t, updated.Status.JobName)
+}
+
+// TestReconcile_RaceStaleCache_AdoptsExistingJob simulates the cache-staleness race:
+// a concurrent reconcile has already created a Job for (tag, migrationTag, migrationsHash),
+// but our release is still at the pre-update state (Phase=Applied, old CurrentTag).
+// With deterministic Job names, our Create() must return AlreadyExists and the reconcile
+// must adopt the existing Job rather than creating a duplicate.
+func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
+	release := newTestRelease()
+
+	// Pre-existing Job with the deterministic name the reconcile will compute.
+	// No migrationsHash for image-source release, so hash input is "v1.2.0||".
+	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "")
+	existingJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      existingName,
+			Namespace: release.Namespace,
+			Labels:    map[string]string{"migraine.thegorangers.com/release": release.Name},
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, existingJob).
+		WithStatusSubresource(release).
+		Build()
+
+	r := &MigraineReleaseReconciler{
+		Client:   cl,
+		Scheme:   scheme,
+		Recorder: events.NewFakeRecorder(10),
+	}
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace},
+	})
+	require.NoError(t, err)
+
+	// Only the pre-existing Job should be present — no duplicate created.
+	var jobList batchv1.JobList
+	require.NoError(t, cl.List(context.Background(), &jobList))
+	require.Len(t, jobList.Items, 1)
+	assert.Equal(t, existingName, jobList.Items[0].Name)
+
+	// Status must track the adopted Job.
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{
+		Name: release.Name, Namespace: release.Namespace,
+	}, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, existingName, updated.Status.JobName)
+}
+
+func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
+	n1 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef")
+	n2 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef")
+	assert.Equal(t, n1, n2, "same inputs must yield same name")
+
+	n3 := migrationJobName("place-service", "abc123", "v0.0.3", "sha256:deadbeef")
+	assert.NotEqual(t, n1, n3, "different migrationTag must change name")
+
+	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h")
+	assert.LessOrEqual(t, len(long), 63)
 }
 
 func TestReconcile_TagMatchesCurrent_NoOp(t *testing.T) {
