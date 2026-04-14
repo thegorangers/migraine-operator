@@ -220,7 +220,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 	tag string,
-	_ string, // migrationsHash — stored by reconcileRunningJob on success
+	migrationsHash string,
 	migrationTag string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -228,14 +228,21 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
-	job := buildMigrationJob(release, migrationTag)
+	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash)
+	job := buildMigrationJob(release, migrationTag, jobName)
 	if err := r.Create(ctx, job); err != nil {
-		return ctrl.Result{}, err
+		if apierrors.IsAlreadyExists(err) {
+			// Another reconcile (or a previous one with stale cache) already created this Job.
+			// Adopt it: update status to track the existing Job and exit.
+			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
+		} else {
+			return ctrl.Result{}, err
+		}
+	} else {
+		log.Info("Created migration Job", "job", job.Name, "tag", tag)
+		r.Recorder.Eventf(release, nil, "Normal", "MigrationStarted", "Reconcile",
+			"Created migration Job %s for tag %s", job.Name, tag)
 	}
-
-	log.Info("Created migration Job", "job", job.Name, "tag", tag)
-	r.Recorder.Eventf(release, nil, "Normal", "MigrationStarted", "Reconcile",
-		"Created migration Job %s for tag %s", job.Name, tag)
 
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning

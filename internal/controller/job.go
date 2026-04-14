@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
@@ -9,7 +11,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag string) *batchv1.Job {
+// migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash).
+// Deterministic names let concurrent reconciles converge on the same Job via AlreadyExists,
+// preventing the race where a stale client cache causes multiple Create() calls per deploy.
+func migrationJobName(releaseName, tag, migrationTag, migrationsHash string) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%s|%s", tag, migrationTag, migrationsHash)
+	short := hex.EncodeToString(h.Sum(nil))[:10]
+
+	prefix := fmt.Sprintf("%s-migrate-", releaseName)
+	const maxLen = 63
+	if len(prefix)+len(short) > maxLen {
+		prefix = prefix[:maxLen-len(short)]
+	}
+	return prefix + short
+}
+
+func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, jobName string) *batchv1.Job {
 	backoffLimit := int32(0)
 
 	var initContainers []corev1.Container
@@ -76,8 +94,8 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag stri
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: fmt.Sprintf("%s-migrate-", release.Name),
-			Namespace:    release.Namespace,
+			Name:      jobName,
+			Namespace: release.Namespace,
 			Labels: map[string]string{
 				"migraine.thegorangers.com/release": release.Name,
 			},
