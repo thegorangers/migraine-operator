@@ -11,12 +11,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash).
+// migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash, deployId).
 // Deterministic names let concurrent reconciles converge on the same Job via AlreadyExists,
 // preventing the race where a stale client cache causes multiple Create() calls per deploy.
-func migrationJobName(releaseName, tag, migrationTag, migrationsHash string) string {
+// deployId is a per-deploy nonce (e.g. CI pipeline+job ID); it ensures a retry of a prior deploy
+// produces a distinct Job name so the operator re-runs the migration instead of adopting a stale
+// completed Job with the same (tag, migrationTag, migrationsHash).
+func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s", tag, migrationTag, migrationsHash)
+	fmt.Fprintf(h, "%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId)
 	short := hex.EncodeToString(h.Sum(nil))[:10]
 
 	prefix := fmt.Sprintf("%s-migrate-", releaseName)

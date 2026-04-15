@@ -52,6 +52,30 @@ spec:
           spec:
             description: spec defines the desired state of MigraineRelease.
             properties:
+              deployIdFrom:
+                description: |-
+                  deployIdFrom reads a per-deploy nonce from an external source (e.g. ConfigMap).
+                  When set, the nonce is mixed into the migration Job name hash so that a retry of a prior
+                  deploy produces a distinct Job name (preventing adoption of a stale completed Job during
+                  rollback when tag/migrationTag/migrationsHash are identical to a baseline run).
+                  Typical value: "${CI_PIPELINE_ID}-${CI_JOB_ID}" written by CI.
+                properties:
+                  configMapKeyRef:
+                    description: configMapKeyRef reads the tag from a ConfigMap key.
+                    properties:
+                      key:
+                        description: key is the key within the ConfigMap data.
+                        type: string
+                      name:
+                        description: name is the name of the ConfigMap.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
+                required:
+                - configMapKeyRef
+                type: object
               dsn:
                 description: dsn defines how to obtain the database connection string.
                 properties:

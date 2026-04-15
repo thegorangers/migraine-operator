@@ -143,6 +143,11 @@ func (in *MigraineReleaseSpec) DeepCopyInto(out *MigraineReleaseSpec) {
 		*out = new(TagFrom)
 		**out = **in
 	}
+	if in.DeployIDFrom != nil {
+		in, out := &in.DeployIDFrom, &out.DeployIDFrom
+		*out = new(TagFrom)
+		**out = **in
+	}
 	in.Source.DeepCopyInto(&out.Source)
 	out.DSN = in.DSN
 	if in.ImagePullSecrets != nil {

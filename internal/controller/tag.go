@@ -67,3 +67,31 @@ func resolveMigrationTag(ctx context.Context, cl client.Reader, release *migrav1
 
 	return val, nil
 }
+
+// resolveDeployID returns the per-deploy nonce for a MigraineRelease, used to disambiguate
+// Job names across retries of the same (tag, migrationTag, migrationsHash) triple (e.g. CI
+// rollback via retry of a prior deploy job). It reads from spec.deployIdFrom.configMapKeyRef.
+// Returns "" if deployIdFrom is not configured or the key is missing/empty — preserving
+// backward-compatible deterministic Job names for services on the old CI contract.
+func resolveDeployID(ctx context.Context, cl client.Reader, release *migrav1alpha1.MigraineRelease) (string, error) {
+	if release.Spec.DeployIDFrom == nil {
+		return "", nil
+	}
+
+	ref := release.Spec.DeployIDFrom.ConfigMapKeyRef
+
+	var cm corev1.ConfigMap
+	if err := cl.Get(ctx, types.NamespacedName{
+		Name:      ref.Name,
+		Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return "", fmt.Errorf("failed to get ConfigMap %s: %w", ref.Name, err)
+	}
+
+	val, ok := cm.Data[ref.Key]
+	if !ok || val == "" {
+		return "", nil
+	}
+
+	return val, nil
+}
