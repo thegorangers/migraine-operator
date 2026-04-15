@@ -4,9 +4,9 @@ K8s operator for atomic, GitOps-native database migrations. Runs [migraine](http
 
 ## How it works
 
-1. Define a `MigraineRelease` resource with `tagFrom` and `migrationTagFrom` pointing to a ConfigMap
-2. CI deploy job updates the ConfigMap with the new image tag and migration tag (from `changelog.yml`)
-3. Operator detects ConfigMap change, creates a Job: `migraine apply --tag <migrationTag>`
+1. Define a `MigraineRelease` resource with `tagFrom`, `migrationTagFrom`, and (recommended) `deployIdFrom` pointing to a ConfigMap
+2. CI deploy job updates the ConfigMap with the new image tag, migration tag (from `changelog.yml`), and a per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`)
+3. Operator detects ConfigMap change, creates a Job: `migraine apply --tag <migrationTag>`. Job name hash includes `deployId` so CI retries produce unique Jobs (see [Rollback-retry safety](#rollback-retry-safety))
 4. CLI applies forward migrations (up) or rollback (down) based on the tag vs DB state
 5. Status conditions report success/failure — Flux kstatus and ArgoCD health checks react accordingly
 
@@ -15,6 +15,12 @@ CI sets `migrationTag=v0.0.2` → operator creates Job → CLI applies new `.up.
 
 ### Rollback
 CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sql` from DB → executes rollback → soft-deletes revisions
+
+### Rollback-retry safety
+
+When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
+
+`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key is missing, the operator falls back to the pre-v0.8.4 behavior.
 
 ## Quick start
 
@@ -52,6 +58,7 @@ ArgoCD 2.6+ automatically reads standard `status.conditions` (`metav1.Condition`
 |-------|-------------|
 | `tagFrom` | ConfigMap key with image tag (set by CI) |
 | `migrationTagFrom` | ConfigMap key with migration changelog version (for `--tag`). Enables rollback |
+| `deployIdFrom` | ConfigMap key with per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`). Mixed into Job name hash so CI retries produce fresh Jobs. Optional; empty value keeps pre-v0.8.4 hashing |
 | `source.configMapRef` | ConfigMap with migration files (tar+base64, uploaded by CI) |
 | `source.image` + `source.path` | Alternative: copy migrations from app image |
 | `dsn.secretRef` | Secret with database connection string |
