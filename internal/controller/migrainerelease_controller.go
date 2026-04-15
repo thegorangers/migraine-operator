@@ -121,6 +121,14 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		migrationsHash = hash
 	}
 
+	// Resolve per-deploy nonce (e.g. "${CI_PIPELINE_ID}-${CI_JOB_ID}"). Empty when deployIdFrom
+	// is not set — preserves deterministic names for services on the old CI contract.
+	deployId, err := resolveDeployID(ctx, r.Client, &release)
+	if err != nil {
+		log.Info("Failed to resolve deployId, proceeding without nonce", "error", err)
+		deployId = ""
+	}
+
 	// 5. No-op: tag, migrationTag, and migrations unchanged.
 	if tag == release.Status.CurrentTag {
 		migrationTagUnchanged := migrationTag == release.Status.CurrentMigrationTag
@@ -144,7 +152,7 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// 7. Tag changed or first run: create a new migration Job.
-	return r.reconcileNewTag(ctx, &release, tag, migrationsHash, migrationTag)
+	return r.reconcileNewTag(ctx, &release, tag, migrationsHash, migrationTag, deployId)
 }
 
 func (r *MigraineReleaseReconciler) reconcileRunningJob(
@@ -163,7 +171,10 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	}, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			log.Info("Job not found, will re-create", "job", release.Status.JobName)
-			return r.reconcileNewTag(ctx, release, tag, migrationsHash, migrationTag)
+			// deployId is only needed for fresh-deploy cases; a Running release whose Job
+			// disappeared already locked in its Job name — just re-resolve.
+			deployId, _ := resolveDeployID(ctx, r.Client, release)
+			return r.reconcileNewTag(ctx, release, tag, migrationsHash, migrationTag, deployId)
 		}
 
 		return ctrl.Result{}, err
@@ -222,13 +233,14 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	tag string,
 	migrationsHash string,
 	migrationTag string,
+	deployId string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
-	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash)
+	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId)
 	job := buildMigrationJob(release, migrationTag, jobName)
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {

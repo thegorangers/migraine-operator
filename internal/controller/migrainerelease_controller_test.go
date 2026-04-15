@@ -80,7 +80,7 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 
 	// Pre-existing Job with the deterministic name the reconcile will compute.
 	// No migrationsHash for image-source release, so hash input is "v1.2.0||".
-	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "")
+	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "", "")
 	existingJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      existingName,
@@ -123,14 +123,14 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
-	n1 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef")
-	n2 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef")
+	n1 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "")
+	n2 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "")
 	assert.Equal(t, n1, n2, "same inputs must yield same name")
 
-	n3 := migrationJobName("place-service", "abc123", "v0.0.3", "sha256:deadbeef")
+	n3 := migrationJobName("place-service", "abc123", "v0.0.3", "sha256:deadbeef", "")
 	assert.NotEqual(t, n1, n3, "different migrationTag must change name")
 
-	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h")
+	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "")
 	assert.LessOrEqual(t, len(long), 63)
 }
 
@@ -1078,4 +1078,110 @@ func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 	err = cl.List(context.Background(), &jobList)
 	require.NoError(t, err)
 	require.Len(t, jobList.Items, 1, "should create Job when migrationTag changed despite Failed phase")
+}
+
+// TestReconcile_RollbackWithNewDeployId_CreatesFreshJob models the rollback regression fixed
+// by the deployId nonce. The CI ConfigMap is rolled back to a prior (tag, migrationTag, migrations)
+// triple that already has a completed baseline Job in-cluster. Without a deployId nonce, the
+// operator computes the same Job name, hits AlreadyExists, adopts the completed Job, and marks
+// the release Applied without re-running the migration — leaving DB drifted forward.
+//
+// With deployId mixed into the Job name hash, a retried CI pipeline (new CI_JOB_ID) produces
+// a distinct Job name and the operator creates a fresh Job that executes the rollback.
+func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
+	// Baseline deploy used deployId="pipe1-job1". CI retry for rollback writes deployId="pipe1-job2".
+	imageCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
+		Data: map[string]string{
+			"tag":                "v0.0.2-sha",
+			"migrationTag":       "v0.0.2",
+			"migrations.tar.b64": "dGVzdAo=",
+			"deployId":           "pipe1-job2",
+		},
+	}
+	migrationsHash := hashConfigMapData(imageCM.Data)
+
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-rollback-nonce",
+			Namespace: "default",
+			UID:       "uid-rollback",
+		},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			TagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
+			},
+			MigrationTagFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+			},
+			DeployIDFrom: &migrav1alpha1.TagFrom{
+				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "deployId"},
+			},
+			Source: migrav1alpha1.SourceSpec{
+				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"},
+			},
+			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+			DSN: migrav1alpha1.DSNSpec{
+				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			},
+		},
+		// Status reflects the forward-applied v0.0.3 that we're now rolling back FROM.
+		Status: migrav1alpha1.MigraineReleaseStatus{
+			Phase:               migrav1alpha1.PhaseApplied,
+			CurrentTag:          "v0.0.3-sha",
+			CurrentMigrationTag: "v0.0.3",
+			MigrationsHash:      "sha256:forward-hash",
+		},
+	}
+
+	// Baseline completed Job, whose name matches what a reconciler would compute for the
+	// CURRENT desired state IF deployId were not mixed into the hash. This models the bug:
+	// without wiring deployId, the reconciler adopts this stale Job on rollback retry.
+	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "")
+	baselineJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      baselineName,
+			Namespace: release.Namespace,
+			Labels:    map[string]string{"migraine.thegorangers.com/release": release.Name},
+		},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},
+		},
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, imageCM, baselineJob).
+		WithStatusSubresource(release).
+		Build()
+
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(10)}
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace},
+	})
+	require.NoError(t, err)
+
+	// Expect TWO Jobs: the stale baseline + a new one created for the rollback deploy.
+	var jobList batchv1.JobList
+	require.NoError(t, cl.List(context.Background(), &jobList))
+	require.Len(t, jobList.Items, 2, "rollback with new deployId must create a fresh Job, not adopt the baseline")
+
+	// New Job should not share the baseline's name.
+	var newJobName string
+	for _, j := range jobList.Items {
+		if j.Name != baselineName {
+			newJobName = j.Name
+		}
+	}
+	require.NotEmpty(t, newJobName, "fresh Job with new deployId hash must exist")
+
+	// Release status must track the new Job.
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{
+		Name: release.Name, Namespace: release.Namespace,
+	}, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, newJobName, updated.Status.JobName)
 }

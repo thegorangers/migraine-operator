@@ -115,6 +115,13 @@ type MigraineReleaseSpec struct {
 	// Used to pass --tag to migraine CLI for declarative forward/rollback.
 	// +optional
 	MigrationTagFrom *TagFrom `json:"migrationTagFrom,omitempty"`
+	// deployIdFrom reads a per-deploy nonce from an external source (e.g. ConfigMap).
+	// When set, the nonce is mixed into the migration Job name hash so that a retry of a prior
+	// deploy produces a distinct Job name (preventing adoption of a stale completed Job during
+	// rollback when tag/migrationTag/migrationsHash are identical to a baseline run).
+	// Typical value: "${CI_PIPELINE_ID}-${CI_JOB_ID}" written by CI.
+	// +optional
+	DeployIDFrom *TagFrom `json:"deployIdFrom,omitempty"`
 	// source defines where to find migration files.
 	// +kubebuilder:validation:Required
 	Source SourceSpec `json:"source"`
