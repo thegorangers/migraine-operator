@@ -30,8 +30,18 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId s
 	return prefix + short
 }
 
+// defaultJobTTL is the fallback TTL applied when MigraineRelease.spec.jobTTLSecondsAfterFinished
+// is nil. Matches the kubebuilder default on the CRD field. 24h is long enough for an operator
+// to inspect a failed Job's logs but short enough that history doesn't pile up across deploys.
+const defaultJobTTL int32 = 86400
+
 func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, jobName string) *batchv1.Job {
 	backoffLimit := int32(0)
+
+	ttl := defaultJobTTL
+	if release.Spec.JobTTLSecondsAfterFinished != nil {
+		ttl = *release.Spec.JobTTLSecondsAfterFinished
+	}
 
 	var initContainers []corev1.Container
 	var volumes []corev1.Volume
@@ -111,7 +121,8 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 			}},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoffLimit,
+			BackoffLimit:            &backoffLimit,
+			TTLSecondsAfterFinished: &ttl,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
