@@ -134,6 +134,15 @@ type MigraineReleaseSpec struct {
 	// imagePullSecrets are names of Secrets for pulling container images.
 	// +optional
 	ImagePullSecrets []string `json:"imagePullSecrets,omitempty"`
+	// jobTTLSecondsAfterFinished controls how long the migration Job lingers
+	// after it finishes (Complete or Failed). When set, it is written to the
+	// created Job's spec.ttlSecondsAfterFinished so the k8s TTL controller
+	// deletes the Job (and its pod) automatically. Defaults to 86400 (24h).
+	// Set to a large value to keep history; set to 0 for immediate cleanup.
+	// +optional
+	// +kubebuilder:default=86400
+	// +kubebuilder:validation:Minimum=0
+	JobTTLSecondsAfterFinished *int32 `json:"jobTTLSecondsAfterFinished,omitempty"`
 }
 
 // MigraineReleaseStatus defines the observed state of MigraineRelease.

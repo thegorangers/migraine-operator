@@ -150,6 +150,35 @@ func TestBuildMigrationJob_BackoffLimit(t *testing.T) {
 	assert.Equal(t, int32(0), *job.Spec.BackoffLimit)
 }
 
+func TestBuildMigrationJob_DefaultTTL(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.JobTTLSecondsAfterFinished = nil
+	job := buildMigrationJob(release, "", "test-job")
+
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+	assert.Equal(t, defaultJobTTL, *job.Spec.TTLSecondsAfterFinished)
+}
+
+func TestBuildMigrationJob_ExplicitTTL(t *testing.T) {
+	release := newTestRelease()
+	ttl := int32(3600)
+	release.Spec.JobTTLSecondsAfterFinished = &ttl
+	job := buildMigrationJob(release, "", "test-job")
+
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+	assert.Equal(t, int32(3600), *job.Spec.TTLSecondsAfterFinished)
+}
+
+func TestBuildMigrationJob_ZeroTTL(t *testing.T) {
+	release := newTestRelease()
+	zero := int32(0)
+	release.Spec.JobTTLSecondsAfterFinished = &zero
+	job := buildMigrationJob(release, "", "test-job")
+
+	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
+	assert.Equal(t, int32(0), *job.Spec.TTLSecondsAfterFinished, "explicit 0 must be honored, not replaced by default")
+}
+
 func TestBuildMigrationJob_WithMigrationTag(t *testing.T) {
 	release := newTestRelease()
 	job := buildMigrationJob(release, "v1.0.0", "test-job")
