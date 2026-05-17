@@ -141,9 +141,25 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 
 		// Don't retry failed migrations for the same tag+hash+migrationTag — wait for a change.
+		//
+		// EXCEPT when the recorded Job is gone or replaced. v0.10.0 recovery branch:
+		// if a human (or some external actor) deletes the failed Job, fall through
+		// to reconcileNewTag and re-create. Without this, MigraineRelease stays
+		// Failed forever until tag/migrationTag/migrationsHash changes — which
+		// forced operators to issue a no-op redeploy just to free the reconciler.
 		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged && migrationTagUnchanged {
-			log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
-			return ctrl.Result{}, nil
+			jobAlive, err := r.recordedJobAlive(ctx, &release)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if jobAlive {
+				log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
+				return ctrl.Result{}, nil
+			}
+			log.Info("Last migration Job is gone or replaced — re-creating",
+				"jobName", release.Status.JobName, "uid", release.Status.ObservedJobUID)
+			recoveryCounter.WithLabelValues(release.Namespace, release.Name).Inc()
+			// Fall through to reconcileNewTag.
 		}
 	}
 
@@ -246,8 +262,11 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Another reconcile (or a previous one with stale cache) already created this Job.
-			// Adopt it: update status to track the existing Job and exit.
+			// Adopt it: fetch the live Job so we can record its UID, then update status.
 			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
+			if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: release.Namespace}, job); err != nil {
+				return ctrl.Result{}, fmt.Errorf("adopt existing job: %w", err)
+			}
 		} else {
 			return ctrl.Result{}, err
 		}
@@ -260,6 +279,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning
 		s.JobName = job.Name
+		s.ObservedJobUID = job.UID
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,
@@ -305,6 +325,41 @@ func hashConfigMapData(data map[string]string) string {
 	}
 
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))[:24]
+}
+
+// recordedJobAlive checks whether the Job named in release.Status.JobName
+// still exists and (when ObservedJobUID is recorded) has the same UID we
+// last saw. Used by the Failed-phase recovery branch to detect Job
+// deletion or name-collision replacement.
+//
+// Returns (true, nil) when the Job is alive and matches; (false, nil)
+// when JobName is empty, the Job is NotFound, or UIDs differ; an error
+// only for transient API failures (caller should requeue).
+func (r *MigraineReleaseReconciler) recordedJobAlive(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) (bool, error) {
+	if release.Status.JobName == "" {
+		return false, nil
+	}
+	var job batchv1.Job
+	err := r.Get(ctx, types.NamespacedName{
+		Name:      release.Status.JobName,
+		Namespace: release.Namespace,
+	}, &job)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// UID mismatch means a third party deleted+recreated the Job; treat
+	// as gone. Only check when we recorded a UID (v0.10.0+); older
+	// releases without ObservedJobUID get name-only matching.
+	if release.Status.ObservedJobUID != "" && job.UID != release.Status.ObservedJobUID {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (r *MigraineReleaseReconciler) updateStatus(
