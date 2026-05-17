@@ -16,6 +16,11 @@ metadata:
     cert-manager.io/inject-ca-from: migraine-operator-system/migraine-operator-serving-cert
   name: migrainereleases.migraine.thegorangers.com
 spec:
+  # CRD conversion webhooks fail closed by spec: an unreachable or erroring
+  # webhook makes ALL reads/writes against ANY served version of this CRD
+  # fail with a 5xx until the webhook recovers. There is no failurePolicy
+  # knob to opt out. Operators must therefore treat the webhook Deployment
+  # as a hard dependency for the operator's data plane.
   conversion:
     strategy: Webhook
     webhook:
