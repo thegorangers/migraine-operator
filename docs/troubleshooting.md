@@ -59,10 +59,32 @@ a Failed-state Job, check:
 
 ## Reading the recovery counter
 
+The `migraine_release_recovery_total{namespace, name}` counter is
+exposed at the controller-runtime metrics endpoint. **Metrics are
+disabled by default** — the operator's `--metrics-bind-address` flag
+defaults to `"0"` (off) and the canonical `config/default`
+kustomization enables HTTPS on `:8443` (cert-protected). For
+internal port-forward debugging, the simplest path is to enable HTTP
+metrics on `:8080`:
+
+```yaml
+# In your Deployment manifest's container args:
+args:
+  - --metrics-bind-address=:8080
+```
+
+Then:
+
 ```bash
 kubectl -n migraine-system port-forward deploy/migraine-operator 8080:8080
 curl -s http://localhost:8080/metrics | grep migraine_release_recovery_total
 ```
+
+If running with the default HTTPS setup on `:8443`, use
+`port-forward … 8443:8443` and `curl -k https://localhost:8443/metrics`
+with a bearer token bound to a ServiceAccount that has
+`/metrics` RBAC. (The default ClusterRoleBinding is sufficient for
+the operator's own SA — see `config/rbac/metrics_*.yaml`.)
 
 A non-zero counter is informational: it tells you how often operators
 have been cleaning up after the controller. Sustained increases warrant

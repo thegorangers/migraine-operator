@@ -38,7 +38,10 @@ import (
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 )
 
-const requeueInterval = 10 * time.Second
+const (
+	requeueInterval            = 10 * time.Second
+	schedulingStalledThreshold = 5 * time.Minute
+)
 
 // MigraineReleaseReconciler reconciles a MigraineRelease object
 type MigraineReleaseReconciler struct {
@@ -312,7 +315,6 @@ func (r *MigraineReleaseReconciler) listJobPods(
 	return nil
 }
 
-const schedulingStalledThreshold = 5 * time.Minute
 
 func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
@@ -333,6 +335,14 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 		if apierrors.IsAlreadyExists(err) {
 			// Another reconcile (or a previous one with stale cache) already created this Job.
 			// Adopt it: fetch the live Job so we can record its UID, then update status.
+			//
+			// NOTE on name-collision race: the adopted Job's UID is taken at
+			// face value. The deterministic jobName includes deployId (per-CI-run
+			// nonce), so a name collision implies one of: (a) our own retry
+			// hitting the cache, or (b) a third actor recreating under the same
+			// name+deployId — vanishingly unlikely. If (b) occurs the recovery
+			// branch above will catch it on the next reconcile when the
+			// recorded ObservedJobUID stops matching the (now-different) live UID.
 			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
 			if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: release.Namespace}, job); err != nil {
 				return ctrl.Result{}, fmt.Errorf("adopt existing job: %w", err)
@@ -405,6 +415,13 @@ func hashConfigMapData(data map[string]string) string {
 // Returns (true, nil) when the Job is alive and matches; (false, nil)
 // when JobName is empty, the Job is NotFound, or UIDs differ; an error
 // only for transient API failures (caller should requeue).
+//
+// Eventual consistency: the controller-runtime cache may briefly serve a
+// stale Job that's already been deleted (or fail to surface a freshly-
+// created one). We accept this — the worst-case outcome is delayed
+// recovery by one reconcile cycle (10s), never a wrong recovery. The
+// reverse stale-NotFound case is benign: fall through to reconcileNewTag,
+// which catches the live Job via AlreadyExists and adopts.
 func (r *MigraineReleaseReconciler) recordedJobAlive(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
@@ -466,15 +483,27 @@ func isJobFailed(job *batchv1.Job) bool {
 
 func setCondition(status *migrainev1alpha1.MigraineReleaseStatus, condition metav1.Condition) {
 	now := metav1.Now()
-	condition.LastTransitionTime = now
 
 	for i, existing := range status.Conditions {
-		if existing.Type == condition.Type {
-			status.Conditions[i] = condition
-			return
+		if existing.Type != condition.Type {
+			continue
 		}
+		// Preserve LastTransitionTime when the observable condition state
+		// (Status + Reason + Message) is unchanged. v0.10.0's per-reconcile
+		// Running-branch status refresh would otherwise flip LastTransitionTime
+		// every 10s, polluting the audit trail with non-transitions.
+		if existing.Status == condition.Status &&
+			existing.Reason == condition.Reason &&
+			existing.Message == condition.Message {
+			condition.LastTransitionTime = existing.LastTransitionTime
+		} else {
+			condition.LastTransitionTime = now
+		}
+		status.Conditions[i] = condition
+		return
 	}
 
+	condition.LastTransitionTime = now
 	status.Conditions = append(status.Conditions, condition)
 }
 
