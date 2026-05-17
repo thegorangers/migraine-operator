@@ -41,7 +41,7 @@ func jobPod(ns, jobName, reason string, asInit bool, pending bool, created time.
 	return pod
 }
 
-func newClassifyReconciler(objs ...interface{}) *MigraineReleaseReconciler {
+func newClassifyReconciler(objs ...any) *MigraineReleaseReconciler {
 	scheme := newScheme()
 	rb := fake.NewClientBuilder().WithScheme(scheme)
 	for _, o := range objs {

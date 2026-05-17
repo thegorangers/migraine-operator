@@ -77,6 +77,7 @@ func TestSetCondition_NewConditionGetsTimestamp(t *testing.T) {
 	})
 	assert.Len(t, status.Conditions, 1)
 	assert.False(t, status.Conditions[0].LastTransitionTime.IsZero())
+	//nolint:staticcheck // QF1008: .Time selector kept — metav1.Time.Equal takes *Time, not time.Time
 	assert.True(t, status.Conditions[0].LastTransitionTime.Time.After(before) ||
 		status.Conditions[0].LastTransitionTime.Time.Equal(before),
 		"new condition should have current LastTransitionTime")

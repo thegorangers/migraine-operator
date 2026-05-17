@@ -36,14 +36,14 @@ const (
 )
 
 const (
-	ReasonMigrationsApplied  = "MigrationsApplied"
-	ReasonMigrationRunning   = "MigrationRunning"
-	ReasonMigrationFailed    = "MigrationFailed"
-	ReasonPending            = "Pending"
-	ReasonConfigMapNotFound  = "ConfigMapNotFound"
-	ReasonImagePullError     = "ImagePullError"     // v0.10.0
-	ReasonSchedulingStalled  = "SchedulingStalled"  // v0.10.0
-	ReasonMigrationTimeout   = "MigrationTimeout"   // v0.10.0
+	ReasonMigrationsApplied = "MigrationsApplied"
+	ReasonMigrationRunning  = "MigrationRunning"
+	ReasonMigrationFailed   = "MigrationFailed"
+	ReasonPending           = "Pending"
+	ReasonConfigMapNotFound = "ConfigMapNotFound"
+	ReasonImagePullError    = "ImagePullError"    // v0.10.0
+	ReasonSchedulingStalled = "SchedulingStalled" // v0.10.0
+	ReasonMigrationTimeout  = "MigrationTimeout"  // v0.10.0
 )
 
 // SourceSpec defines where to find migration files.

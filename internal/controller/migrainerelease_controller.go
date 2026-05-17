@@ -315,7 +315,6 @@ func (r *MigraineReleaseReconciler) listJobPods(
 	return nil
 }
 
-
 func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
