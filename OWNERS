@@ -1,0 +1,8 @@
+# OWNERS — see https://www.kubernetes.dev/docs/guide/owners/
+
+approvers:
+  - apologiz       # Nikita / project author
+reviewers:
+  - apologiz
+emeritus_approvers: []
+emeritus_reviewers: []
