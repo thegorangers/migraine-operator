@@ -33,6 +33,7 @@ import (
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
+	webhookv1beta1 "github.com/thegorangers/migraine-operator/internal/webhook/v1beta1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -86,6 +87,14 @@ func main() {
 		Recorder: mgr.GetEventRecorder("migrainerelease-controller"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "MigraineRelease")
+		os.Exit(1)
+	}
+	if err := (&webhookv1beta1.MigraineReleaseValidator{}).SetupWebhookWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create validating webhook")
+		os.Exit(1)
+	}
+	if err := (&webhookv1beta1.MigraineReleaseDefaulter{}).SetupWebhookWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create defaulting webhook")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

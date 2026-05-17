@@ -24,6 +24,11 @@ When rollback is performed by **re-running** an older CI pipeline (same commit/t
 
 ## Quick start
 
+### Prerequisites
+
+- Kubernetes 1.27+
+- [cert-manager](https://cert-manager.io/) installed in the cluster (`cert-manager.io/v1`). The operator runs admission + conversion webhooks served over TLS; the default install uses a cert-manager self-signed Issuer to mint the webhook serving cert and inject the CA into the `Mutating`/`Validating`/`CustomResourceDefinition` configurations. Replace with your own issuer if needed by editing `config/certmanager/certificate.yaml`.
+
 ### Install CRDs
 
     kubectl apply -k config/crd
@@ -31,6 +36,15 @@ When rollback is performed by **re-running** an older CI pipeline (same commit/t
 ### Deploy operator
 
     make deploy IMG=ghcr.io/thegorangers/migraine-operator:latest
+
+## CRD versions
+
+The operator currently serves two CRD versions:
+
+- `migraine.thegorangers.com/v1beta1` — storage version since v1.0. Spec is identical to v1alpha1 today; future additive fields will land here first.
+- `migraine.thegorangers.com/v1alpha1` — still served for back-compat. Reads transparently round-trip through the conversion webhook.
+
+Pin to `v1beta1` in new manifests. Existing v1alpha1 resources keep working without modification.
 
 ### Create a MigraineRelease
 

@@ -1,0 +1,11 @@
+# Track namespace overrides applied at config/default to the Certificate
+# resource (which is namespaced).
+namespace:
+  - kind: Certificate
+    group: cert-manager.io
+    path: metadata/namespace
+    create: false
+  - kind: Issuer
+    group: cert-manager.io
+    path: metadata/namespace
+    create: false
