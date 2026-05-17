@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`Status.ObservedJobUID`** (additive `v1alpha1` field, `types.UID`) — UID-based Job liveness. Distinguishes "Job same as the one I created" from "Job replaced via name-collision race."
+  - **Backward compat:** MigraineReleases created before v0.10.0 have `ObservedJobUID == ""` until they reconcile once on the new controller. During that window, recovery falls back to name-only matching (sufficient for the common `kubectl delete job` case). After the first reconcile populates the field, UID-mismatch detection becomes active.
 - **Three new `status.conditions[].reason` values** for `Ready=False` while Running:
   - `ImagePullError` — pod waiting on `ImagePullBackOff` / `ErrImagePull` / `RegistryUnavailable` (main or init container).
   - `SchedulingStalled` — Pending pod with no container statuses populated for >5 min (scheduling failures, NodeAffinity, resource starvation).
