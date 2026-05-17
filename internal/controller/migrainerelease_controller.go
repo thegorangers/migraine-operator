@@ -38,7 +38,10 @@ import (
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 )
 
-const requeueInterval = 10 * time.Second
+const (
+	requeueInterval            = 10 * time.Second
+	schedulingStalledThreshold = 5 * time.Minute
+)
 
 // MigraineReleaseReconciler reconciles a MigraineRelease object
 type MigraineReleaseReconciler struct {
@@ -52,6 +55,7 @@ type MigraineReleaseReconciler struct {
 // +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
@@ -140,9 +144,25 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 
 		// Don't retry failed migrations for the same tag+hash+migrationTag — wait for a change.
+		//
+		// EXCEPT when the recorded Job is gone or replaced. v0.10.0 recovery branch:
+		// if a human (or some external actor) deletes the failed Job, fall through
+		// to reconcileNewTag and re-create. Without this, MigraineRelease stays
+		// Failed forever until tag/migrationTag/migrationsHash changes — which
+		// forced operators to issue a no-op redeploy just to free the reconciler.
 		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged && migrationTagUnchanged {
-			log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
-			return ctrl.Result{}, nil
+			jobAlive, err := r.recordedJobAlive(ctx, &release)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if jobAlive {
+				log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
+				return ctrl.Result{}, nil
+			}
+			log.Info("Last migration Job is gone or replaced — re-creating",
+				"jobName", release.Status.JobName, "uid", release.Status.ObservedJobUID)
+			recoveryCounter.WithLabelValues(release.Namespace, release.Name).Inc()
+			// Fall through to reconcileNewTag.
 		}
 	}
 
@@ -221,11 +241,80 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		})
 	}
 
-	// Job still running, requeue.
-	log.Info("Migration Job still running, requeueing", "job", job.Name)
+	// Job still running. Inspect pod state to refine the Ready-condition
+	// Reason — distinguishes ImagePullError / SchedulingStalled /
+	// MigrationTimeout from the generic MigrationRunning case so
+	// downstream alert rules can split severity (see migraine-operator
+	// docs/plans/2026-05-16-v0.10.0-failed-recovery-design.md §"#7 Reason
+	// enrichment").
+	reason, message := r.classifyRunningJob(ctx, release, &job)
+	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
+	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		setCondition(s, metav1.Condition{
+			Type:               migrainev1alpha1.ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: release.Generation,
+		})
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
 }
+
+// classifyRunningJob inspects pods backing the migration Job to
+// distinguish more-specific failure modes than the generic
+// "MigrationRunning". Falls back to MigrationRunning when no
+// specific signal is detected (the early-pull window, normal
+// in-flight migrations, etc.).
+func (r *MigraineReleaseReconciler) classifyRunningJob(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+	job *batchv1.Job,
+) (string, string) {
+	if jobPastDeadline(job) {
+		return migrainev1alpha1.ReasonMigrationTimeout,
+			"Migration Job " + job.Name + " exceeded activeDeadlineSeconds"
+	}
+
+	pods := r.listJobPods(ctx, release.Namespace, job.Name)
+	switch {
+	case podImagePullStuck(pods):
+		return migrainev1alpha1.ReasonImagePullError,
+			"Migration Job pod cannot pull image. Verify the namespace's image-pull secret."
+	case podSchedulingStalled(pods, schedulingStalledThreshold):
+		return migrainev1alpha1.ReasonSchedulingStalled,
+			"Migration Job pod cannot be scheduled (Pending without container statuses for >5min). Check cluster capacity / node affinity."
+	default:
+		return migrainev1alpha1.ReasonMigrationRunning,
+			"Migration Job " + job.Name + " is running"
+	}
+}
+
+// listJobPods finds Pods owned by the Job. Prefers the modern
+// `batch.kubernetes.io/job-name` label (≥k8s 1.27); falls back to the
+// legacy `job-name` label for older clusters.
+//
+// Returns an empty slice on transient API errors — Reason classification
+// is best-effort, never blocks a reconcile.
+func (r *MigraineReleaseReconciler) listJobPods(
+	ctx context.Context,
+	namespace, jobName string,
+) []corev1.Pod {
+	for _, labelKey := range []string{"batch.kubernetes.io/job-name", "job-name"} {
+		var pods corev1.PodList
+		err := r.List(ctx, &pods,
+			client.InNamespace(namespace),
+			client.MatchingLabels{labelKey: jobName})
+		if err == nil && len(pods.Items) > 0 {
+			return pods.Items
+		}
+	}
+	return nil
+}
+
 
 func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
@@ -245,8 +334,19 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Another reconcile (or a previous one with stale cache) already created this Job.
-			// Adopt it: update status to track the existing Job and exit.
+			// Adopt it: fetch the live Job so we can record its UID, then update status.
+			//
+			// NOTE on name-collision race: the adopted Job's UID is taken at
+			// face value. The deterministic jobName includes deployId (per-CI-run
+			// nonce), so a name collision implies one of: (a) our own retry
+			// hitting the cache, or (b) a third actor recreating under the same
+			// name+deployId — vanishingly unlikely. If (b) occurs the recovery
+			// branch above will catch it on the next reconcile when the
+			// recorded ObservedJobUID stops matching the (now-different) live UID.
 			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
+			if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: release.Namespace}, job); err != nil {
+				return ctrl.Result{}, fmt.Errorf("adopt existing job: %w", err)
+			}
 		} else {
 			return ctrl.Result{}, err
 		}
@@ -259,6 +359,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning
 		s.JobName = job.Name
+		s.ObservedJobUID = job.UID
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,
@@ -306,6 +407,48 @@ func hashConfigMapData(data map[string]string) string {
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))[:24]
 }
 
+// recordedJobAlive checks whether the Job named in release.Status.JobName
+// still exists and (when ObservedJobUID is recorded) has the same UID we
+// last saw. Used by the Failed-phase recovery branch to detect Job
+// deletion or name-collision replacement.
+//
+// Returns (true, nil) when the Job is alive and matches; (false, nil)
+// when JobName is empty, the Job is NotFound, or UIDs differ; an error
+// only for transient API failures (caller should requeue).
+//
+// Eventual consistency: the controller-runtime cache may briefly serve a
+// stale Job that's already been deleted (or fail to surface a freshly-
+// created one). We accept this — the worst-case outcome is delayed
+// recovery by one reconcile cycle (10s), never a wrong recovery. The
+// reverse stale-NotFound case is benign: fall through to reconcileNewTag,
+// which catches the live Job via AlreadyExists and adopts.
+func (r *MigraineReleaseReconciler) recordedJobAlive(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) (bool, error) {
+	if release.Status.JobName == "" {
+		return false, nil
+	}
+	var job batchv1.Job
+	err := r.Get(ctx, types.NamespacedName{
+		Name:      release.Status.JobName,
+		Namespace: release.Namespace,
+	}, &job)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// UID mismatch means a third party deleted+recreated the Job; treat
+	// as gone. Only check when we recorded a UID (v0.10.0+); older
+	// releases without ObservedJobUID get name-only matching.
+	if release.Status.ObservedJobUID != "" && job.UID != release.Status.ObservedJobUID {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (r *MigraineReleaseReconciler) updateStatus(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
@@ -340,15 +483,27 @@ func isJobFailed(job *batchv1.Job) bool {
 
 func setCondition(status *migrainev1alpha1.MigraineReleaseStatus, condition metav1.Condition) {
 	now := metav1.Now()
-	condition.LastTransitionTime = now
 
 	for i, existing := range status.Conditions {
-		if existing.Type == condition.Type {
-			status.Conditions[i] = condition
-			return
+		if existing.Type != condition.Type {
+			continue
 		}
+		// Preserve LastTransitionTime when the observable condition state
+		// (Status + Reason + Message) is unchanged. v0.10.0's per-reconcile
+		// Running-branch status refresh would otherwise flip LastTransitionTime
+		// every 10s, polluting the audit trail with non-transitions.
+		if existing.Status == condition.Status &&
+			existing.Reason == condition.Reason &&
+			existing.Message == condition.Message {
+			condition.LastTransitionTime = existing.LastTransitionTime
+		} else {
+			condition.LastTransitionTime = now
+		}
+		status.Conditions[i] = condition
+		return
 	}
 
+	condition.LastTransitionTime = now
 	status.Conditions = append(status.Conditions, condition)
 }
 

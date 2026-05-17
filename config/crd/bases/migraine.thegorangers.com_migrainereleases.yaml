@@ -24,6 +24,9 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.conditions[?(@.type=='Ready')].reason
+      name: Reason
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -278,6 +281,14 @@ spec:
                 description: |-
                   migrationsHash is the hash of migration files from the last successful run.
                   Used to skip no-op migrations when source is a ConfigMap.
+                type: string
+              observedJobUID:
+                description: |-
+                  observedJobUID is the UID of the Job most recently observed by the
+                  controller. Used to detect Job replacement (rare name-collision race
+                  where a third party deletes + re-creates a Job with the same
+                  deterministic name): if the live Job's UID differs from this value,
+                  the controller treats the recorded Job as gone and re-creates.
                 type: string
               phase:
                 description: phase is the current phase of the release.

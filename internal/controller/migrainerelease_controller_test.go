@@ -586,11 +586,58 @@ func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 }
 
 func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
+	// Recovery branch (v0.10.0): skip-if-Failed is preserved only when the
+	// recorded Job is still alive. Plant a Job with a matching UID so the
+	// liveness check confirms it.
+	failedJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-migrations-migrate-fail",
+			Namespace: "production",
+			UID:       "uid-fail-1",
+		},
+	}
 	release := newTestRelease()
 	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:      migrav1alpha1.PhaseFailed,
-		CurrentTag: "v1.2.0",
-		JobName:    "test-migrations-migrate-fail",
+		Phase:          migrav1alpha1.PhaseFailed,
+		CurrentTag:     "v1.2.0",
+		JobName:        failedJob.Name,
+		ObservedJobUID: failedJob.UID,
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, failedJob).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	assert.Zero(t, result.RequeueAfter, "should NOT requeue — Job alive, Failed phase, same tag")
+
+	// Verify no SECOND Job was created (the failed one still alone).
+	var jobList batchv1.JobList
+	err = cl.List(context.Background(), &jobList)
+	require.NoError(t, err)
+	assert.Len(t, jobList.Items, 1, "should NOT create new Job; failed Job alone")
+}
+
+// v0.10.0 recovery — Failed phase + Job gone from cluster → re-create.
+// Replaces the prior "stuck forever" behavior that forced operators to
+// kick a no-op redeploy whenever they manually cleaned up a Job.
+func TestReconcile_FailedJob_RecoversWhenJobGone(t *testing.T) {
+	release := newTestRelease()
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseFailed,
+		CurrentTag:     "v1.2.0",
+		JobName:        "test-migrations-migrate-fail",
+		ObservedJobUID: "uid-fail-gone",
+		// Note: NO Job planted in fake cluster — simulates manual `kubectl delete`.
 	}
 
 	scheme := newScheme()
@@ -607,13 +654,53 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	assert.Zero(t, result.RequeueAfter, "should NOT requeue — same tag, failed")
+	assert.Greater(t, result.RequeueAfter.Nanoseconds(), int64(0), "should requeue — new Job created")
 
-	// Verify no new Job was created.
 	var jobList batchv1.JobList
 	err = cl.List(context.Background(), &jobList)
 	require.NoError(t, err)
-	assert.Empty(t, jobList.Items, "should NOT create new Job for same failed tag")
+	require.Len(t, jobList.Items, 1, "recovery should create a new Job")
+	assert.NotEmpty(t, jobList.Items[0].Name, "new Job has a name")
+}
+
+// v0.10.0 — UID mismatch (name same, UID different = name-collision race).
+// Treat the recorded Job as gone; re-create with the new spec.
+func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
+	// Plant a Job with the recorded name but a DIFFERENT UID than status records.
+	planted := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-migrations-migrate-fail",
+			Namespace: "production",
+			UID:       "uid-replaced",
+		},
+	}
+	release := newTestRelease()
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseFailed,
+		CurrentTag:     "v1.2.0",
+		JobName:        planted.Name,
+		ObservedJobUID: "uid-original", // ← different from planted Job's UID
+	}
+
+	scheme := newScheme()
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(release, planted).
+		WithStatusSubresource(release).
+		Build()
+
+	recorder := events.NewFakeRecorder(10)
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+
+	result, err := r.Reconcile(context.Background(), req)
+	require.NoError(t, err)
+	// The recovery branch falls through to reconcileNewTag. Because the
+	// computed deterministic Job name collides with `planted`, Create
+	// returns AlreadyExists and the controller adopts. So we don't see a
+	// new Job, but we DO see RequeueAfter set (Running phase).
+	assert.Greater(t, result.RequeueAfter.Nanoseconds(), int64(0), "should requeue")
 }
 
 func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
