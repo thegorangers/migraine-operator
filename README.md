@@ -64,6 +64,16 @@ Works out of the box. Flux kstatus natively reads `status.conditions` — no ext
 
 ArgoCD 2.6+ automatically reads standard `status.conditions` (`metav1.Condition`). No custom health check needed.
 
+## High availability
+
+The operator supports leader election via the `--leader-elect` flag (enabled by default in the bundled deployment manifest). With leader election on, multiple replicas can run safely — exactly one becomes active leader and reconciles; the rest stand by and take over within the lease deadline (~15s) if the leader's pod dies.
+
+The default install ships with `replicas: 1` for minimal footprint. To enable hot-standby HA, bump the manager Deployment to `replicas: 2`:
+
+    kubectl -n migraine-operator-system scale deployment/migraine-operator-controller-manager --replicas=2
+
+Lease object: `Lease/migraine-operator.thegorangers.com` in the namespace the operator runs in.
+
 ## CRD Reference
 
 ### Spec fields

@@ -74,7 +74,7 @@ func main() {
 		},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "3499e133.thegorangers.com",
+		LeaderElectionID:       "migraine-operator.thegorangers.com",
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
