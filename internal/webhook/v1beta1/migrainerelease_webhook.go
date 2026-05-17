@@ -128,7 +128,11 @@ func (d *MigraineReleaseDefaulter) Default(_ context.Context, obj runtime.Object
 	if !ok {
 		return fmt.Errorf("expected MigraineRelease, got %T", obj)
 	}
-	if mr.Spec.Source.Image != "" && mr.Spec.Source.Path == "" {
+	// Default Source.Path only on image-source. Skip the defaulting if
+	// ConfigMapRef is also set — the validator will reject the object as
+	// mutually-exclusive, and a defaulted Path on the rejected echo would
+	// be misleading during debugging.
+	if mr.Spec.Source.Image != "" && mr.Spec.Source.ConfigMapRef == nil && mr.Spec.Source.Path == "" {
 		mr.Spec.Source.Path = "/migrations"
 	}
 	return nil

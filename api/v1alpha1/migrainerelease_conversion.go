@@ -11,6 +11,7 @@ You may obtain a copy of the License at
 package v1alpha1
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 
 	v1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
@@ -47,7 +48,7 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 		Source:                     convertSourceToV1Beta1(src.Source),
 		MigraineImage:              src.MigraineImage,
 		DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.DSN.SecretRef)},
-		ImagePullSecrets:           src.ImagePullSecrets,
+		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 	}
 }
@@ -61,7 +62,7 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 		Source:                     convertSourceFromV1Beta1(src.Source),
 		MigraineImage:              src.MigraineImage,
 		DSN:                        DSNSpec{SecretRef: SecretKeyRef(src.DSN.SecretRef)},
-		ImagePullSecrets:           src.ImagePullSecrets,
+		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 	}
 }
@@ -71,7 +72,7 @@ func convertStatusToV1Beta1(src MigraineReleaseStatus) v1beta1.MigraineReleaseSt
 		Phase:               v1beta1.MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
 		LastTransitionTime:  src.LastTransitionTime,
-		Conditions:          src.Conditions,
+		Conditions:          copyConditions(src.Conditions),
 		JobName:             src.JobName,
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
@@ -84,7 +85,7 @@ func convertStatusFromV1Beta1(src v1beta1.MigraineReleaseStatus) MigraineRelease
 		Phase:               MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
 		LastTransitionTime:  src.LastTransitionTime,
-		Conditions:          src.Conditions,
+		Conditions:          copyConditions(src.Conditions),
 		JobName:             src.JobName,
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
@@ -130,4 +131,25 @@ func convertSourceFromV1Beta1(src v1beta1.SourceSpec) SourceSpec {
 		dst.ConfigMapRef = &ConfigMapRef{Name: src.ConfigMapRef.Name}
 	}
 	return dst
+}
+
+// copyStrings returns a fresh slice with the same elements. Conversion must
+// not alias slices between versions: the API server (or admission chain) may
+// mutate one side after conversion, and aliasing would silently mutate the
+// other.
+func copyStrings(src []string) []string {
+	if src == nil {
+		return nil
+	}
+	return append([]string(nil), src...)
+}
+
+// copyConditions deep-copies a Conditions slice. Same rationale as
+// copyStrings — Condition values themselves are flat structs (no pointer
+// fields needing further deep-copy at the time of writing).
+func copyConditions(src []metav1.Condition) []metav1.Condition {
+	if src == nil {
+		return nil
+	}
+	return append([]metav1.Condition(nil), src...)
 }
