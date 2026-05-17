@@ -19,7 +19,7 @@ import (
 // completed Job with the same (tag, migrationTag, migrationsHash).
 func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId string) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId)
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId)
 	short := hex.EncodeToString(h.Sum(nil))[:10]
 
 	prefix := fmt.Sprintf("%s-migrate-", releaseName)
