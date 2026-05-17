@@ -31,6 +31,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
 	// +kubebuilder:scaffold:imports
 )
@@ -43,6 +44,7 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(migrainev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(migrainev1beta1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 

@@ -1,0 +1,27 @@
+# Conversion webhook patch for MigraineRelease CRD.
+#
+# Activated by kustomization once the webhook server (Task 9) lands. With
+# v1beta1 as the storage version and v1alpha1 still served for back-compat,
+# the API server invokes this webhook to convert between versions on read.
+#
+# cert-manager injects the CA bundle via the
+# cert-manager.io/inject-ca-from annotation (wired in config/default
+# via replacements).
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: SYSTEM_NAMESPACE/serving-cert
+  name: migrainereleases.migraine.thegorangers.com
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      conversionReviewVersions:
+        - v1beta1
+        - v1alpha1
+      clientConfig:
+        service:
+          namespace: SYSTEM_NAMESPACE
+          name: webhook-service
+          path: /convert
