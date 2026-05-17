@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // MigraineReleasePhase describes the current phase of a MigraineRelease.
@@ -35,11 +36,14 @@ const (
 )
 
 const (
-	ReasonMigrationsApplied = "MigrationsApplied"
-	ReasonMigrationRunning  = "MigrationRunning"
-	ReasonMigrationFailed   = "MigrationFailed"
-	ReasonPending           = "Pending"
-	ReasonConfigMapNotFound = "ConfigMapNotFound"
+	ReasonMigrationsApplied  = "MigrationsApplied"
+	ReasonMigrationRunning   = "MigrationRunning"
+	ReasonMigrationFailed    = "MigrationFailed"
+	ReasonPending            = "Pending"
+	ReasonConfigMapNotFound  = "ConfigMapNotFound"
+	ReasonImagePullError     = "ImagePullError"     // v0.10.0
+	ReasonSchedulingStalled  = "SchedulingStalled"  // v0.10.0
+	ReasonMigrationTimeout   = "MigrationTimeout"   // v0.10.0
 )
 
 // SourceSpec defines where to find migration files.
@@ -160,6 +164,12 @@ type MigraineReleaseStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// jobName is the name of the currently running or last completed Job.
 	JobName string `json:"jobName,omitempty"`
+	// observedJobUID is the UID of the Job most recently observed by the
+	// controller. Used to detect Job replacement (rare name-collision race
+	// where a third party deletes + re-creates a Job with the same
+	// deterministic name): if the live Job's UID differs from this value,
+	// the controller treats the recorded Job as gone and re-creates.
+	ObservedJobUID types.UID `json:"observedJobUID,omitempty"`
 	// migrationsHash is the hash of migration files from the last successful run.
 	// Used to skip no-op migrations when source is a ConfigMap.
 	MigrationsHash string `json:"migrationsHash,omitempty"`
@@ -172,6 +182,7 @@ type MigraineReleaseStatus struct {
 // +kubebuilder:printcolumn:name="Tag",type=string,JSONPath=`.spec.tag`
 // +kubebuilder:printcolumn:name="Current",type=string,JSONPath=`.status.currentTag`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
+// +kubebuilder:printcolumn:name="Reason",type=string,JSONPath=`.status.conditions[?(@.type=='Ready')].reason`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // MigraineRelease is the Schema for the migrainereleases API.
