@@ -238,11 +238,81 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		})
 	}
 
-	// Job still running, requeue.
-	log.Info("Migration Job still running, requeueing", "job", job.Name)
+	// Job still running. Inspect pod state to refine the Ready-condition
+	// Reason — distinguishes ImagePullError / SchedulingStalled /
+	// MigrationTimeout from the generic MigrationRunning case so
+	// downstream alert rules can split severity (see migraine-operator
+	// docs/plans/2026-05-16-v0.10.0-failed-recovery-design.md §"#7 Reason
+	// enrichment").
+	reason, message := r.classifyRunningJob(ctx, release, &job)
+	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
+	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		setCondition(s, metav1.Condition{
+			Type:               migrainev1alpha1.ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             reason,
+			Message:            message,
+			ObservedGeneration: release.Generation,
+		})
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
 }
+
+// classifyRunningJob inspects pods backing the migration Job to
+// distinguish more-specific failure modes than the generic
+// "MigrationRunning". Falls back to MigrationRunning when no
+// specific signal is detected (the early-pull window, normal
+// in-flight migrations, etc.).
+func (r *MigraineReleaseReconciler) classifyRunningJob(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+	job *batchv1.Job,
+) (string, string) {
+	if jobPastDeadline(job) {
+		return migrainev1alpha1.ReasonMigrationTimeout,
+			"Migration Job " + job.Name + " exceeded activeDeadlineSeconds"
+	}
+
+	pods := r.listJobPods(ctx, release.Namespace, job.Name)
+	switch {
+	case podImagePullStuck(pods):
+		return migrainev1alpha1.ReasonImagePullError,
+			"Migration Job pod cannot pull image. Verify the namespace's image-pull secret."
+	case podSchedulingStalled(pods, schedulingStalledThreshold):
+		return migrainev1alpha1.ReasonSchedulingStalled,
+			"Migration Job pod cannot be scheduled (Pending without container statuses for >5min). Check cluster capacity / node affinity."
+	default:
+		return migrainev1alpha1.ReasonMigrationRunning,
+			"Migration Job " + job.Name + " is running"
+	}
+}
+
+// listJobPods finds Pods owned by the Job. Prefers the modern
+// `batch.kubernetes.io/job-name` label (≥k8s 1.27); falls back to the
+// legacy `job-name` label for older clusters.
+//
+// Returns an empty slice on transient API errors — Reason classification
+// is best-effort, never blocks a reconcile.
+func (r *MigraineReleaseReconciler) listJobPods(
+	ctx context.Context,
+	namespace, jobName string,
+) []corev1.Pod {
+	for _, labelKey := range []string{"batch.kubernetes.io/job-name", "job-name"} {
+		var pods corev1.PodList
+		err := r.List(ctx, &pods,
+			client.InNamespace(namespace),
+			client.MatchingLabels{labelKey: jobName})
+		if err == nil && len(pods.Items) > 0 {
+			return pods.Items
+		}
+	}
+	return nil
+}
+
+const schedulingStalledThreshold = 5 * time.Minute
 
 func (r *MigraineReleaseReconciler) reconcileNewTag(
 	ctx context.Context,
