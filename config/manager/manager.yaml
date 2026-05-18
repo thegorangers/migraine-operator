@@ -58,9 +58,12 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-      - command:
-        - /manager
-        args:
+      # No explicit command — let the image's ENTRYPOINT run. The Dockerfile
+      # image puts ENTRYPOINT=/manager; the ko-built release image (used
+      # since v0.10.0) puts ENTRYPOINT=/ko-app/cmd. Hardcoding command:
+      # [/manager] previously crashed the ko image with
+      # "stat /manager: no such file or directory" (caught by rc1 smoke).
+      - args:
           - --leader-elect
           - --health-probe-bind-address=:8081
         image: controller:latest
