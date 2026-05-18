@@ -1,0 +1,34 @@
+# Conversion webhook patch for MigraineRelease CRD.
+#
+# The clientConfig.service.{name,namespace} fields are rewritten by the
+# kustomize nameReference + namespace transformers configured in
+# config/crd/kustomizeconfig.yaml so they track namePrefix / namespace
+# overrides applied at config/default.
+#
+# cert-manager injects the CA bundle into spec.conversion.webhook.clientConfig
+# at runtime via the cert-manager.io/inject-ca-from annotation. The
+# annotation value resolves to <namespace>/<certificate-name> AFTER the
+# config/default namespace + namePrefix transformers run.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: migraine-operator-system/migraine-operator-serving-cert
+  name: migrainereleases.migraine.thegorangers.com
+spec:
+  # CRD conversion webhooks fail closed by spec: an unreachable or erroring
+  # webhook makes ALL reads/writes against ANY served version of this CRD
+  # fail with a 5xx until the webhook recovers. There is no failurePolicy
+  # knob to opt out. Operators must therefore treat the webhook Deployment
+  # as a hard dependency for the operator's data plane.
+  conversion:
+    strategy: Webhook
+    webhook:
+      conversionReviewVersions:
+        - v1beta1
+        - v1alpha1
+      clientConfig:
+        service:
+          namespace: system
+          name: webhook-service
+          path: /convert

@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — v1.0 candidate
+
+### Added
+
+- **CRD `v1beta1`** added as the storage version of `migrainereleases.migraine.thegorangers.com`. Schema is structurally identical to `v1alpha1` at this release; future additive fields will land here first.
+- **Conversion webhook** translates between `v1alpha1` ⇄ `v1beta1` on every read/write. Hub on `v1beta1`. Round-trip is lossless (verified by unit test).
+- **Validating admission webhook** rejects: mutually-exclusive `spec.source.{image, configMapRef}`, mutually-exclusive `spec.{tag, tagFrom}`, missing `spec.dsn.secretRef.{name, key}`. `ValidateUpdate` additionally enforces immutability of `spec.dsn.secretRef.name` (key rotation within the same Secret remains allowed).
+- **Defaulting admission webhook** fills `spec.source.path = "/migrations"` when source is an image and path is unset, mirroring the kubebuilder default marker so older API clients receive defaults server-side.
+- **Leader election** wired in the manager (`--leader-elect`, default on in the bundled `manager.yaml`). Stable `LeaderElectionID = migraine-operator.thegorangers.com`. Default `replicas: 1`; documented how to scale to 2 for hot-standby HA.
+
+### Changed
+
+- **`LeaderElectionID`** changed from the kubebuilder-scaffolded UUID `3499e133.thegorangers.com` to `migraine-operator.thegorangers.com`. Operators upgrading mid-flight with multi-replica HA enabled should expect a one-time lease re-acquisition (≤15s) during the rolling restart.
+
+### ⚠ Upgrade notes — read before applying v1.0
+
+The conversion webhook is a **hard dependency** of the operator's data plane: once the new CRD lands, every read/write of any served version of `MigraineRelease` (including objects already in etcd) goes through the webhook. CRD conversion webhooks always fail closed; an unreachable webhook freezes the data plane until it recovers.
+
+**Apply order on upgrade:**
+
+1. Install/verify [cert-manager](https://cert-manager.io/) in the cluster.
+2. Apply the new operator Deployment + webhook Service + cert-manager Certificate (e.g. `kubectl apply -k config/default`). Wait for the webhook pod to become Ready and the `webhook-server-cert` Secret to be populated.
+3. The new CRD with `v1beta1` storage and the conversion-webhook stanza is part of the same kustomize bundle; if you split the application, **apply the operator + webhook BEFORE the new CRD**.
+
+If you operate in an air-gapped environment or use a non-cert-manager TLS issuer, point `config/certmanager/certificate.yaml` at your own Issuer/ClusterIssuer.
+
+### Known limitations
+
+- CA-injection annotations (`cert-manager.io/inject-ca-from`) in `config/crd/patches/conversion_webhook.yaml` and `config/default/webhook_cainjection_patch.yaml` hardcode the post-namePrefix value `migraine-operator-system/migraine-operator-serving-cert`. Downstream consumers who change `namespace` or `namePrefix` in `config/default/kustomization.yaml` must also patch these annotations. Tracked for v1.1: migrate to kustomize `replacements:` for full namespace/namePrefix portability.
+
 ## [v0.10.0] - 2026-05-17
 
 ### Added

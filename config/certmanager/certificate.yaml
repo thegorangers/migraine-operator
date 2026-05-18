@@ -1,0 +1,28 @@
+# cert-manager Certificate that backs the webhook server's serving cert.
+# The CA from this Certificate is also injected into the webhook + CRD
+# configurations via the cert-manager.io/inject-ca-from annotation
+# (wired in config/default/kustomization.yaml replacements).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: selfsigned-issuer
+  namespace: system
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: serving-cert
+  namespace: system
+spec:
+  dnsNames:
+    - webhook-service.system.svc
+    - webhook-service.system.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: selfsigned-issuer
+  secretName: webhook-server-cert
+  subject:
+    organizations:
+      - thegorangers

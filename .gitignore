@@ -31,3 +31,4 @@ go.work
 # Claude Code context
 CLAUDE.md
 .claude/
+.worktrees/
