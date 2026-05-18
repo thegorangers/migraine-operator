@@ -1,0 +1,27 @@
+# kustomize tracking config for cert-manager resources.
+#
+# namespace: makes the namespace transformer in config/default rewrite the
+# namespace field on Issuer/Certificate.
+#
+# nameReference: makes the namePrefix transformer in config/default rewrite
+# Certificate.spec.issuerRef.name so that the prefixed Issuer name lines up
+# with the prefixed Certificate's reference. Without this, cert-manager
+# leaves the Certificate in Pending state ("Issuer not found"), the
+# Secret webhook-server-cert is never created, and the operator pod
+# is stuck FailedMount on the cert volume.
+namespace:
+  - kind: Certificate
+    group: cert-manager.io
+    path: metadata/namespace
+    create: false
+  - kind: Issuer
+    group: cert-manager.io
+    path: metadata/namespace
+    create: false
+nameReference:
+  - kind: Issuer
+    group: cert-manager.io
+    fieldSpecs:
+      - kind: Certificate
+        group: cert-manager.io
+        path: spec/issuerRef/name

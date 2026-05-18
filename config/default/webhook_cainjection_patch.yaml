@@ -1,0 +1,17 @@
+# Tell cert-manager to inject the serving cert's CA bundle into the
+# Mutating/Validating webhook configurations. The annotation value
+# resolves to <namespace>/<certificate-name> AFTER the namespace +
+# namePrefix transformers in this kustomization run.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: mutating-webhook-configuration
+  annotations:
+    cert-manager.io/inject-ca-from: migraine-operator-system/migraine-operator-serving-cert
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: validating-webhook-configuration
+  annotations:
+    cert-manager.io/inject-ca-from: migraine-operator-system/migraine-operator-serving-cert
