@@ -15,9 +15,7 @@ package v1beta1
 import (
 	"context"
 	"errors"
-	"fmt"
 
-	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -37,33 +35,21 @@ import (
 //     surprise database)
 type MigraineReleaseValidator struct{}
 
-var _ admission.CustomValidator = (*MigraineReleaseValidator)(nil)
+var _ admission.Validator[*migrainev1beta1.MigraineRelease] = (*MigraineReleaseValidator)(nil)
 
 // SetupWebhookWithManager registers the validator with the manager's webhook
 // server. Called from cmd/main.go.
 func (v *MigraineReleaseValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &migrainev1beta1.MigraineRelease{}).
-		WithCustomValidator(v).
+		WithValidator(v).
 		Complete()
 }
 
-func (v *MigraineReleaseValidator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
-	mr, ok := obj.(*migrainev1beta1.MigraineRelease)
-	if !ok {
-		return nil, fmt.Errorf("expected MigraineRelease, got %T", obj)
-	}
+func (v *MigraineReleaseValidator) ValidateCreate(_ context.Context, mr *migrainev1beta1.MigraineRelease) (admission.Warnings, error) {
 	return nil, validateSpec(&mr.Spec)
 }
 
-func (v *MigraineReleaseValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldMR, ok := oldObj.(*migrainev1beta1.MigraineRelease)
-	if !ok {
-		return nil, fmt.Errorf("expected MigraineRelease (old), got %T", oldObj)
-	}
-	newMR, ok := newObj.(*migrainev1beta1.MigraineRelease)
-	if !ok {
-		return nil, fmt.Errorf("expected MigraineRelease (new), got %T", newObj)
-	}
+func (v *MigraineReleaseValidator) ValidateUpdate(_ context.Context, oldMR, newMR *migrainev1beta1.MigraineRelease) (admission.Warnings, error) {
 	if oldMR.Spec.DSN.SecretRef.Name != "" &&
 		oldMR.Spec.DSN.SecretRef.Name != newMR.Spec.DSN.SecretRef.Name {
 		return nil, errors.New("spec.dsn.secretRef.name is immutable post-creation")
@@ -71,7 +57,7 @@ func (v *MigraineReleaseValidator) ValidateUpdate(_ context.Context, oldObj, new
 	return nil, validateSpec(&newMR.Spec)
 }
 
-func (v *MigraineReleaseValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {
+func (v *MigraineReleaseValidator) ValidateDelete(_ context.Context, _ *migrainev1beta1.MigraineRelease) (admission.Warnings, error) {
 	return nil, nil
 }
 
@@ -113,21 +99,17 @@ func validateSpec(spec *migrainev1beta1.MigraineReleaseSpec) error {
 // older API clients still get the default applied server-side.
 type MigraineReleaseDefaulter struct{}
 
-var _ admission.CustomDefaulter = (*MigraineReleaseDefaulter)(nil)
+var _ admission.Defaulter[*migrainev1beta1.MigraineRelease] = (*MigraineReleaseDefaulter)(nil)
 
 // SetupWebhookWithManager registers the defaulter with the manager's webhook
 // server.
 func (d *MigraineReleaseDefaulter) SetupWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &migrainev1beta1.MigraineRelease{}).
-		WithCustomDefaulter(d).
+		WithDefaulter(d).
 		Complete()
 }
 
-func (d *MigraineReleaseDefaulter) Default(_ context.Context, obj runtime.Object) error {
-	mr, ok := obj.(*migrainev1beta1.MigraineRelease)
-	if !ok {
-		return fmt.Errorf("expected MigraineRelease, got %T", obj)
-	}
+func (d *MigraineReleaseDefaulter) Default(_ context.Context, mr *migrainev1beta1.MigraineRelease) error {
 	// Default Source.Path only on image-source. Skip the defaulting if
 	// ConfigMapRef is also set — the validator will reject the object as
 	// mutually-exclusive, and a defaulted Path on the rejected echo would
