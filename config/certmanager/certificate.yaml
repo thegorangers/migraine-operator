@@ -16,9 +16,15 @@ metadata:
   name: serving-cert
   namespace: system
 spec:
+  # dnsNames must match the prefixed webhook Service after kustomize runs.
+  # kustomize namePrefix + namespace transformers don't rewrite values
+  # inside a free-form string list, so these are hardcoded to the values
+  # produced by config/default (namespace=migraine-operator-system,
+  # namePrefix=migraine-operator-). Downstream consumers who change either
+  # MUST update these names too. Tracked for v1.1 (kustomize replacements:).
   dnsNames:
-    - webhook-service.system.svc
-    - webhook-service.system.svc.cluster.local
+    - migraine-operator-webhook-service.migraine-operator-system.svc
+    - migraine-operator-webhook-service.migraine-operator-system.svc.cluster.local
   issuerRef:
     kind: Issuer
     name: selfsigned-issuer
