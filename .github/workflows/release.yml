@@ -22,7 +22,11 @@ jobs:
           go-version-file: go.mod
 
       - name: Run tests
-        run: go test ./... -race -count=1
+        # make test sets up envtest binaries (etcd, kube-apiserver) needed
+        # by the controller suite, including the leader-election test added
+        # in v1.0. Plain `go test ./...` fails to find
+        # /usr/local/kubebuilder/bin/etcd.
+        run: make test
 
   release:
     needs: test
