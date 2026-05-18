@@ -31,9 +31,13 @@ The conversion webhook is a **hard dependency** of the operator's data plane: on
 
 If you operate in an air-gapped environment or use a non-cert-manager TLS issuer, point `config/certmanager/certificate.yaml` at your own Issuer/ClusterIssuer.
 
+### Fixed
+
+- **Webhook serving certificate `dnsNames` now match the prefixed Service.** The initial v1.0 candidate shipped `Certificate.spec.dnsNames` as `webhook-service.system.svc{,.cluster.local}` — kustomize namePrefix/namespace transformers do not rewrite values inside free-form string lists, so cert-manager issued a Secret whose SAN didn't match the actual `migraine-operator-webhook-service.migraine-operator-system.svc` Service. Every conversion call failed with `tls: failed to verify certificate`, freezing the data plane. Found via manual kind smoke before the v1.0.0 tag. Bundle is now hardcoded to the prefixed names; see Known limitations.
+
 ### Known limitations
 
-- CA-injection annotations (`cert-manager.io/inject-ca-from`) in `config/crd/patches/conversion_webhook.yaml` and `config/default/webhook_cainjection_patch.yaml` hardcode the post-namePrefix value `migraine-operator-system/migraine-operator-serving-cert`. Downstream consumers who change `namespace` or `namePrefix` in `config/default/kustomization.yaml` must also patch these annotations. Tracked for v1.1: migrate to kustomize `replacements:` for full namespace/namePrefix portability.
+- CA-injection annotations (`cert-manager.io/inject-ca-from`) in `config/crd/patches/conversion_webhook.yaml` and `config/default/webhook_cainjection_patch.yaml`, **and `Certificate.spec.dnsNames` in `config/certmanager/certificate.yaml`**, hardcode the post-namePrefix values (`migraine-operator-system/migraine-operator-serving-cert` and `migraine-operator-webhook-service.migraine-operator-system.svc{,.cluster.local}`). Downstream consumers who change `namespace` or `namePrefix` in `config/default/kustomization.yaml` must also patch these strings. Tracked for v1.1: migrate to kustomize `replacements:` for full namespace/namePrefix portability.
 
 ## [v0.10.0] - 2026-05-17
 
