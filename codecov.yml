@@ -1,0 +1,19 @@
+coverage:
+  status:
+    project:
+      default:
+        target: 75%
+        threshold: 1%
+    patch:
+      default:
+        target: 75%
+        threshold: 5%
+
+ignore:
+  - "api/**/zz_generated.*.go"
+  - "cmd/main.go"
+  - "test/**"
+
+comment:
+  layout: "reach,diff,flags,files,footer"
+  behavior: default
