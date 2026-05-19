@@ -33,6 +33,7 @@ If you operate in an air-gapped environment or use a non-cert-manager TLS issuer
 
 ### Fixed
 
+- **`config/manager/manager.yaml` no longer hardcodes `command: [/manager]`.** The release pipeline builds images with ko (`ENTRYPOINT=/ko-app/cmd`), while the local `make docker-build` Dockerfile sets `ENTRYPOINT=/manager`. The hardcoded command override crashed every released image when deployed via the bundle (`exec: "/manager": stat /manager: no such file or directory`). Both image types now run via their own ENTRYPOINT; only `args:` are preserved. Caught by rc1 smoke against the published image before tagging v1.0.0.
 - **Webhook serving certificate `dnsNames` now match the prefixed Service.** The initial v1.0 candidate shipped `Certificate.spec.dnsNames` as `webhook-service.system.svc{,.cluster.local}` — kustomize namePrefix/namespace transformers do not rewrite values inside free-form string lists, so cert-manager issued a Secret whose SAN didn't match the actual `migraine-operator-webhook-service.migraine-operator-system.svc` Service. Every conversion call failed with `tls: failed to verify certificate`, freezing the data plane. Found via manual kind smoke before the v1.0.0 tag. Bundle is now hardcoded to the prefixed names; see Known limitations.
 
 ### Known limitations
