@@ -8,7 +8,6 @@ Thanks for your interest. This is a small, solo-maintained project — keep PRs 
 - Docker (envtest assets + e2e via kind)
 - kubebuilder toolchain (`make` installs `setup-envtest`, `controller-gen`, etc. via `bin/`)
 - `kubectl`, `kustomize`
-- For webhook work (post-v1.0): [cert-manager](https://cert-manager.io/docs/installation/) installed on your local kind cluster — webhook serving certs are issued by cert-manager once that surface lands
 
 ## Build & test locally
 

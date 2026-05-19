@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — v1.1 candidate
+
+### Changed
+
+- **Webhook serving cert is now operator-managed.** v1.0 required `cert-manager` to be installed in the cluster; v1.1 drops that hard dependency. The operator embeds `open-policy-agent/cert-controller` and generates a self-signed CA + serving cert on startup, persists them in a `webhook-server-cert` Secret (now shipped empty in `config/webhook/`), writes them to `/tmp/k8s-webhook-server/serving-certs`, and injects the matching CA bundle into the validating + mutating webhook configs and the CRD conversion stanza.
+- **Bundle no longer hardcodes post-namePrefix values.** `config/certmanager/` is removed; `cert-manager.io/inject-ca-from` annotations are gone from `config/crd/patches/conversion_webhook.yaml` and `config/default/`. Service/Secret/webhook-config names are passed to the operator via `WEBHOOK_SECRET_NAME`, `WEBHOOK_SERVICE_NAME`, `MUTATING_WEBHOOK_NAME`, `VALIDATING_WEBHOOK_NAME` env vars (downward API for `POD_NAMESPACE`) — downstream consumers who change `namespace`/`namePrefix` set these envs in the Deployment patch rather than editing strings in the bundle.
+
+### Removed
+
+- `cert-manager` is no longer a runtime dependency. Existing v1.0 installs continue to work but may keep an orphaned `Issuer`+`Certificate`; delete those by hand or via `kubectl delete -k config/certmanager/` against the v1.0 bundle.
+
+### ⚠ Upgrade notes — read before applying v1.1
+
+The webhook serving cert + CA bundle injection is done by the operator pod itself. Implications:
+
+1. The pod needs RBAC for `secrets:get;create;update`, `mutatingwebhookconfigurations`/`validatingwebhookconfigurations:patch`, and `customresourcedefinitions:patch`. The `manager-role` ClusterRole in `config/rbac/role.yaml` covers all of these (regenerated from kubebuilder markers).
+2. The webhook config + CRD conversion stanza no longer carry `caBundle` in the kustomize bundle — they're empty until the operator pod runs once. The webhook is functional only **after** the operator pod is Ready.
+3. Existing v1.0 clusters: after upgrading the operator Deployment, the operator will overwrite the `webhook-server-cert` Secret with its own CA + cert. The first reconcile re-injects the new CA bundle; brief webhook unavailability (~5s) is expected during the swap. If you cannot tolerate that window, scale down to 0, delete `webhook-server-cert`, and bring back up.
+
+### Required RBAC (regenerated)
+
+- `""/secrets`: get, list, watch, create, update, patch
+- `admissionregistration.k8s.io/{mutating,validating}webhookconfigurations`: get, list, watch, update, patch
+- `apiextensions.k8s.io/customresourcedefinitions`: get, list, watch, update, patch
+
 ## [v1.0.0] - 2026-05-19
 
 ### Added
