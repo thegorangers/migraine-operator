@@ -27,7 +27,8 @@ When rollback is performed by **re-running** an older CI pipeline (same commit/t
 ### Prerequisites
 
 - Kubernetes 1.27+
-- [cert-manager](https://cert-manager.io/) installed in the cluster (`cert-manager.io/v1`). The operator runs admission + conversion webhooks served over TLS; the default install uses a cert-manager self-signed Issuer to mint the webhook serving cert and inject the CA into the `Mutating`/`Validating`/`CustomResourceDefinition` configurations. Replace with your own issuer if needed by editing `config/certmanager/certificate.yaml`.
+
+That's it. From v1.1 the operator manages its own webhook serving cert + CA bundle injection internally (via embedded `open-policy-agent/cert-controller`). No `cert-manager` dependency.
 
 ### Install CRDs
 

@@ -1,6 +1,7 @@
 resources:
   - manifests.yaml
   - service.yaml
+  - webhook_cert_secret.yaml
 
 configurations:
   - kustomizeconfig.yaml
