@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
   packages: write
+  # id-token is required for keyless cosign signing: the job exchanges a
+  # GitHub OIDC token for a short-lived Sigstore Fulcio cert. No long-lived
+  # signing key is stored anywhere.
+  id-token: write
 
 jobs:
   test:
@@ -50,17 +54,43 @@ jobs:
       - name: Install ko
         uses: ko-build/setup-ko@v0.7
 
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3.7.0
+
       - name: Build and push image
+        id: ko
         env:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migraine-operator
         run: |
           VERSION=${GITHUB_REF_NAME#v}
+          # --image-refs writes the fully-qualified digest ref (repo@sha256:..)
+          # of the pushed multi-arch index to ko.refs. Signing + attesting the
+          # digest (not a mutable tag) is what makes the signature meaningful.
           ko build ./cmd/ \
             --bare \
             --platform=linux/amd64,linux/arm64 \
             --tags="${VERSION},latest" \
             --sbom=spdx \
+            --image-refs=ko.refs \
             --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
             --image-label="org.opencontainers.image.description=K8s operator for migraine database migrations" \
             --image-label="org.opencontainers.image.licenses=Apache-2.0" \
             --image-label="org.opencontainers.image.version=${VERSION}"
+          echo "digest=$(cat ko.refs)" >> "$GITHUB_OUTPUT"
+
+      - name: Sign image (keyless)
+        run: cosign sign --yes "${{ steps.ko.outputs.digest }}"
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.ko.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+
+      - name: Attest SBOM (keyless)
+        run: |
+          cosign attest --yes \
+            --type spdxjson \
+            --predicate sbom.spdx.json \
+            "${{ steps.ko.outputs.digest }}"
