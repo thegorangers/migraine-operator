@@ -63,9 +63,10 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migraine-operator
         run: |
           VERSION=${GITHUB_REF_NAME#v}
-          # --image-refs writes the fully-qualified digest ref (repo@sha256:..)
-          # of the pushed multi-arch index to ko.refs. Signing + attesting the
-          # digest (not a mutable tag) is what makes the signature meaningful.
+          # --image-refs writes one digest ref per --tags entry to ko.refs;
+          # with two tags that's two lines, both pointing at the same
+          # repo@sha256:.. digest. Take the first and dedup so GITHUB_OUTPUT
+          # gets a single value (a multi-line value is an invalid output).
           ko build ./cmd/ \
             --bare \
             --platform=linux/amd64,linux/arm64 \
@@ -76,7 +77,9 @@ jobs:
             --image-label="org.opencontainers.image.description=K8s operator for migraine database migrations" \
             --image-label="org.opencontainers.image.licenses=Apache-2.0" \
             --image-label="org.opencontainers.image.version=${VERSION}"
-          echo "digest=$(cat ko.refs)" >> "$GITHUB_OUTPUT"
+          DIGEST=$(sort -u ko.refs | head -n1)
+          echo "Resolved image digest: ${DIGEST}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Sign image (keyless)
         run: cosign sign --yes "${{ steps.ko.outputs.digest }}"
