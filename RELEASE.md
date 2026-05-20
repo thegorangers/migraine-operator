@@ -4,9 +4,34 @@
 2. Move `[Unreleased]` → `[vX.Y.Z] - YYYY-MM-DD` in CHANGELOG.
 3. Commit + push to `main`.
 4. Tag: `git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`.
-5. `release.yml` auto-builds the operator image and publishes it to GHCR.
+5. `release.yml` auto-builds the operator image, publishes it to GHCR, **keyless-signs it with cosign**, and attaches a **signed SPDX SBOM attestation**.
 
 **No release on Friday.**
+
+## Verifying a release
+
+Every image published from v1.2.0 onward is signed via Sigstore keyless signing (GitHub Actions OIDC → Fulcio → Rekor). No public key to distribute — verification checks the OIDC identity of the workflow that produced it.
+
+Verify the image signature:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/thegorangers/migraine-operator:<tag>
+```
+
+Verify + inspect the SBOM attestation:
+
+```bash
+cosign verify-attestation \
+  --type spdxjson \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/thegorangers/migraine-operator:<tag>
+```
+
+A non-zero exit from either command means the image is **not** a genuine release artifact — do not deploy it.
 
 ## Semver discipline
 
