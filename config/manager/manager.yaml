@@ -68,6 +68,13 @@ spec:
           - --health-probe-bind-address=:8081
         image: controller:latest
         name: manager
+        env:
+          # Used by the embedded webhook cert manager to scope the
+          # webhook-server-cert Secret + DNS SAN to the operator's namespace.
+          - name: POD_NAMESPACE
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.namespace
         ports: []
         securityContext:
           readOnlyRootFilesystem: true

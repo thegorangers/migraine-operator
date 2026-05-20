@@ -57,19 +57,10 @@ var _ = BeforeSuite(func() {
 	err = utils.LoadImageToKindClusterWithName(managerImage)
 	ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager image into Kind")
 
-	// cert-manager is required to issue the webhook serving certificate
-	// (config/certmanager/certificate.yaml). Without it, kubectl apply of
-	// the bundle fails with "no matches for kind Certificate".
-	if !utils.IsCertManagerCRDsInstalled() {
-		By("installing cert-manager")
-		Expect(utils.InstallCertManager()).To(Succeed(), "Failed to install cert-manager")
-	}
+	// cert-manager is no longer required from v1.1: the operator generates
+	// and rotates its own webhook serving cert via embedded cert-controller.
 })
 
 var _ = AfterSuite(func() {
-	if !utils.IsCertManagerCRDsInstalled() {
-		return
-	}
-	By("uninstalling cert-manager")
-	utils.UninstallCertManager()
+	// No external cleanup needed.
 })
