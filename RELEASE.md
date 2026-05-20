@@ -25,17 +25,17 @@ The operator owns the `migraine.thegorangers.com` CRD. Released versions:
 
 **Hard rule:** dropping a served version is a major-version bump. Removing `v1alpha1` is reserved for `v2.0`.
 
-## Webhook + cert-manager requirement (from v1.0)
+## Webhook serving cert (operator-managed from v1.1)
 
-The conversion + validating + defaulting webhooks **fail closed** by k8s spec. Releases must ship with:
+The conversion + validating + defaulting webhooks **fail closed** by k8s spec. From v1.1 the operator pod itself generates and rotates the serving cert + CA bundle (embedded `open-policy-agent/cert-controller`). Releases must ship with:
 
-- A working cert-manager `Issuer` + `Certificate` (or operator-side webhook cert lifecycle).
-- CA injection annotations resolved BEFORE the CRD with the conversion stanza lands in the cluster.
+- The pod's RBAC up-to-date with the embedded cert manager's needs (`secrets`, `mutatingwebhookconfigurations`, `validatingwebhookconfigurations`, `customresourcedefinitions` — all in `config/rbac/role.yaml`).
+- An empty `webhook-server-cert` Secret in the bundle (operator populates on startup).
 
 The release pipeline does **not** validate cluster-side webhook readiness. Verify manually against the FUUD dev cluster before tagging a release that touches webhook code:
 
-1. Apply the new kustomize bundle to a fresh kind cluster with cert-manager.
-2. Confirm `webhook-server-cert` Secret is provisioned within 30s.
+1. Apply the new kustomize bundle to a fresh kind cluster (no cert-manager needed).
+2. Confirm `webhook-server-cert` Secret is populated within 30s of the pod becoming Ready and the CRD's `spec.conversion.webhook.clientConfig.caBundle` field is non-empty.
 3. `kubectl get migrainerelease/<existing-object> -o yaml --output-version=migraine.thegorangers.com/v1beta1` returns a well-formed object.
 4. Force a reconcile and verify the operator handles both served versions transparently.
 
