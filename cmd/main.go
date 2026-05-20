@@ -289,11 +289,17 @@ func generateCertChain(dnsName string, extraDNS []string) (caPEM, caKeyPEM, cert
 		return nil, nil, nil, nil, err
 	}
 	caTmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "migraine-operator-ca", Organization: []string{"thegorangers"}},
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "migraine-operator-ca", Organization: []string{"thegorangers"}},
+		// DNSNames must include the CA name: cert-controller's validCACert
+		// verifies the CA cert with VerifyOptions.DNSName = CAName. Without
+		// this SAN the rotator treats our bootstrap CA as invalid, generates
+		// its own, and injects a CA bundle that doesn't match the serving
+		// cert the webhook server already loaded — TLS verification fails.
+		DNSNames:              []string{"migraine-operator-ca"},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.AddDate(10, 0, 0),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
 	}
