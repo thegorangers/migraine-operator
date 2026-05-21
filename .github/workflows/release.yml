@@ -63,22 +63,29 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migraine-operator
         run: |
           VERSION=${GITHUB_REF_NAME#v}
-          # --image-refs writes one digest ref per --tags entry to ko.refs;
-          # with two tags that's two lines, both pointing at the same
-          # repo@sha256:.. digest. Take the first and dedup so GITHUB_OUTPUT
-          # gets a single value (a multi-line value is an invalid output).
+          # ko prints build logs to stderr and the single published image
+          # reference to stdout. For a multi-platform build that stdout ref
+          # is the multi-arch INDEX digest — the digest the :VERSION/:latest
+          # tags actually resolve to. (--image-refs, by contrast, writes the
+          # per-platform manifest digests, which the tags do NOT point at;
+          # signing those produces an orphan signature.) Capture stdout to
+          # a file so build logs still stream to the job output.
           ko build ./cmd/ \
             --bare \
             --platform=linux/amd64,linux/arm64 \
             --tags="${VERSION},latest" \
             --sbom=spdx \
-            --image-refs=ko.refs \
             --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
             --image-label="org.opencontainers.image.description=K8s operator for migraine database migrations" \
             --image-label="org.opencontainers.image.licenses=Apache-2.0" \
-            --image-label="org.opencontainers.image.version=${VERSION}"
-          DIGEST=$(sort -u ko.refs | head -n1)
-          echo "Resolved image digest: ${DIGEST}"
+            --image-label="org.opencontainers.image.version=${VERSION}" \
+            > image-ref.txt
+          DIGEST=$(cat image-ref.txt)
+          echo "Resolved image index digest: ${DIGEST}"
+          case "${DIGEST}" in
+            *@sha256:*) ;;
+            *) echo "::error::ko did not return a digest ref: ${DIGEST}"; exit 1 ;;
+          esac
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
       - name: Sign image (keyless)
