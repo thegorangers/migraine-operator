@@ -3,7 +3,7 @@
 # and allow the plugins properly work.
 # More info: https://book.kubebuilder.io/reference/project-config.html
 cliVersion: 4.13.0
-domain: thegorangers.com
+domain: gorangers.dev
 layout:
 - go.kubebuilder.io/v4
 projectName: migraine-operator
@@ -13,7 +13,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: thegorangers.com
+  domain: gorangers.dev
   group: migraine
   kind: MigraineRelease
   path: github.com/thegorangers/migraine-operator/api/v1alpha1
@@ -22,7 +22,7 @@ resources:
     crdVersion: v1
     namespaced: true
   controller: true
-  domain: thegorangers.com
+  domain: gorangers.dev
   group: migraine
   kind: MigraineRelease
   path: github.com/thegorangers/migraine-operator/api/v1beta1

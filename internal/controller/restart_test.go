@@ -29,7 +29,7 @@ func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 			Name:      "test-migrations-migrate-abc",
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-running"),
-			Labels:    map[string]string{"migraine.thegorangers.com/release": release.Name},
+			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
 		},
 		Status: batchv1.JobStatus{
 			// No completion conditions, no Failed — Job is still running.

@@ -85,7 +85,7 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      existingName,
 			Namespace: release.Namespace,
-			Labels:    map[string]string{"migraine.thegorangers.com/release": release.Name},
+			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
 		},
 	}
 
@@ -1229,7 +1229,7 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      baselineName,
 			Namespace: release.Namespace,
-			Labels:    map[string]string{"migraine.thegorangers.com/release": release.Name},
+			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
 		},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},

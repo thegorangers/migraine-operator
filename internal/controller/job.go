@@ -110,7 +110,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 			Name:      jobName,
 			Namespace: release.Namespace,
 			Labels: map[string]string{
-				"migraine.thegorangers.com/release": release.Name,
+				"migraine.gorangers.dev/release": release.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1alpha1.GroupVersion.String(),

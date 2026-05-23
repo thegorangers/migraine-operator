@@ -52,7 +52,7 @@ a Failed-state Job, check:
 3. **Reconcile interval has elapsed.** The recovery triggers on the next
    reconcile, not instantly. Default interval is 10s; force a reconcile
    by patching the MigraineRelease (e.g. `kubectl annotate
-   migrainerelease/<svc> migraine.thegorangers.com/force-reconcile=$(date +%s) --overwrite`).
+   migrainerelease/<svc> migraine.gorangers.dev/force-reconcile=$(date +%s) --overwrite`).
 4. **There were no transient API errors.** Recovery returns the error
    verbatim to the reconcile manager which requeues with backoff. Check
    operator logs for repeated `Get` failures.
