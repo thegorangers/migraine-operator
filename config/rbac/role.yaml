@@ -63,7 +63,7 @@ rules:
   - list
   - watch
 - apiGroups:
-  - migraine.thegorangers.com
+  - migraine.gorangers.dev
   resources:
   - migrainereleases
   verbs:
@@ -75,13 +75,13 @@ rules:
   - update
   - watch
 - apiGroups:
-  - migraine.thegorangers.com
+  - migraine.gorangers.dev
   resources:
   - migrainereleases/finalizers
   verbs:
   - update
 - apiGroups:
-  - migraine.thegorangers.com
+  - migraine.gorangers.dev
   resources:
   - migrainereleases/status
   verbs:

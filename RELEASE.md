@@ -39,9 +39,20 @@ A non-zero exit from either command means the image is **not** a genuine release
 - **Minor** — additive backward-compatible changes: new optional CRD fields, new conditions/reasons, new metrics. Existing MigraineRelease objects must continue to reconcile without operator-side intervention.
 - **Major** — breaking changes (CRD storage version bump, removed fields, changed defaults). A conversion path from the previous major is required; the previous major's served versions must be retained for at least one minor.
 
+## v1.3.0
+
+### Upgrading from v1.2.x
+
+**Breaking:** v1.3.0 renames the CRD API group from
+`migraine.thegorangers.com` to `migraine.gorangers.dev`. The two groups
+are separate CRDs in Kubernetes; there is no conversion webhook across
+groups. Existing `MigraineRelease` objects under the old group must be
+deleted and recreated. See [`docs/migration-v1.0.md`](docs/migration-v1.0.md)
+for the recipe.
+
 ## CRD compatibility
 
-The operator owns the `migraine.thegorangers.com` CRD. Released versions:
+The operator owns the `migraine.gorangers.dev` CRD. Released versions:
 
 | Version | Status | Notes |
 | --- | --- | --- |
@@ -61,7 +72,7 @@ The release pipeline does **not** validate cluster-side webhook readiness. Verif
 
 1. Apply the new kustomize bundle to a fresh kind cluster (no cert-manager needed).
 2. Confirm `webhook-server-cert` Secret is populated within 30s of the pod becoming Ready and the CRD's `spec.conversion.webhook.clientConfig.caBundle` field is non-empty.
-3. `kubectl get migrainerelease/<existing-object> -o yaml --output-version=migraine.thegorangers.com/v1beta1` returns a well-formed object.
+3. `kubectl get migrainerelease/<existing-object> -o yaml --output-version=migraine.gorangers.dev/v1beta1` returns a well-formed object.
 4. Force a reconcile and verify the operator handles both served versions transparently.
 
 If any of these fail — block the release.

@@ -50,9 +50,9 @@ type MigraineReleaseReconciler struct {
 	Recorder events.EventRecorder
 }
 
-// +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=migraine.thegorangers.com,resources=migrainereleases/finalizers,verbs=update
+// +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch

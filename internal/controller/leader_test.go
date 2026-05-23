@@ -41,7 +41,7 @@ func TestLeaderElection_ExactlyOneActive(t *testing.T) {
 			Metrics:                 metricsserver.Options{BindAddress: "0"},
 			HealthProbeBindAddress:  "0",
 			LeaderElection:          true,
-			LeaderElectionID:        "migraine-operator-leader-test.thegorangers.com",
+			LeaderElectionID:        "migraine-operator-leader-test.gorangers.dev",
 			LeaderElectionNamespace: "default",
 		})
 		require.NoError(t, err)

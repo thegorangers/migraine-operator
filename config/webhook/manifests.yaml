@@ -10,12 +10,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /mutate-migraine-thegorangers-com-v1beta1-migrainerelease
+      path: /mutate-migraine-gorangers-dev-v1beta1-migrainerelease
   failurePolicy: Fail
   name: mmigrainerelease-v1beta1.kb.io
   rules:
   - apiGroups:
-    - migraine.thegorangers.com
+    - migraine.gorangers.dev
     apiVersions:
     - v1beta1
     operations:
@@ -36,12 +36,12 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
-      path: /validate-migraine-thegorangers-com-v1beta1-migrainerelease
+      path: /validate-migraine-gorangers-dev-v1beta1-migrainerelease
   failurePolicy: Fail
   name: vmigrainerelease-v1beta1.kb.io
   rules:
   - apiGroups:
-    - migraine.thegorangers.com
+    - migraine.gorangers.dev
     apiVersions:
     - v1beta1
     operations:

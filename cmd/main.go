@@ -59,7 +59,7 @@ import (
 // patch the binary.
 const (
 	webhookCertDir           = "/tmp/k8s-webhook-server/serving-certs"
-	conversionWebhookCRDName = "migrainereleases.migraine.thegorangers.com"
+	conversionWebhookCRDName = "migrainereleases.migraine.gorangers.dev"
 
 	defaultSecretName     = "migraine-operator-webhook-server-cert"
 	defaultServiceName    = "migraine-operator-webhook-service"
@@ -109,7 +109,7 @@ func main() {
 		},
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "migraine-operator.thegorangers.com",
+		LeaderElectionID:       "migraine-operator.gorangers.dev",
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
