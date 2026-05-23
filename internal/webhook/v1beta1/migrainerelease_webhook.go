@@ -22,7 +22,7 @@ import (
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 )
 
-// +kubebuilder:webhook:path=/validate-migraine-thegorangers-com-v1beta1-migrainerelease,mutating=false,failurePolicy=fail,sideEffects=None,groups=migraine.thegorangers.com,resources=migrainereleases,verbs=create;update,versions=v1beta1,name=vmigrainerelease-v1beta1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-migraine-gorangers-dev-v1beta1-migrainerelease,mutating=false,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1beta1,name=vmigrainerelease-v1beta1.kb.io,admissionReviewVersions=v1
 
 // MigraineReleaseValidator implements admission validation for MigraineRelease.
 //
@@ -91,7 +91,7 @@ func validateSpec(spec *migrainev1beta1.MigraineReleaseSpec) error {
 	return nil
 }
 
-// +kubebuilder:webhook:path=/mutate-migraine-thegorangers-com-v1beta1-migrainerelease,mutating=true,failurePolicy=fail,sideEffects=None,groups=migraine.thegorangers.com,resources=migrainereleases,verbs=create;update,versions=v1beta1,name=mmigrainerelease-v1beta1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/mutate-migraine-gorangers-dev-v1beta1-migrainerelease,mutating=true,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1beta1,name=mmigrainerelease-v1beta1.kb.io,admissionReviewVersions=v1
 
 // MigraineReleaseDefaulter applies defaults to MigraineRelease objects on
 // admission. Today: fills spec.source.path with "/migrations" when source is

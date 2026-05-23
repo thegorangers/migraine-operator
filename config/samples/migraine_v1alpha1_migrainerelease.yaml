@@ -1,4 +1,4 @@
-apiVersion: migraine.thegorangers.com/v1alpha1
+apiVersion: migraine.gorangers.dev/v1alpha1
 kind: MigraineRelease
 metadata:
   name: example-migrations

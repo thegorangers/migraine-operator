@@ -42,8 +42,8 @@ That's it. From v1.1 the operator manages its own webhook serving cert + CA bund
 
 The operator currently serves two CRD versions:
 
-- `migraine.thegorangers.com/v1beta1` — storage version since v1.0. Spec is identical to v1alpha1 today; future additive fields will land here first.
-- `migraine.thegorangers.com/v1alpha1` — still served for back-compat. Reads transparently round-trip through the conversion webhook.
+- `migraine.gorangers.dev/v1beta1` — storage version since v1.0. Spec is identical to v1alpha1 today; future additive fields will land here first.
+- `migraine.gorangers.dev/v1alpha1` — still served for back-compat. Reads transparently round-trip through the conversion webhook.
 
 Pin to `v1beta1` in new manifests. Existing v1alpha1 resources keep working without modification.
 
@@ -73,7 +73,7 @@ The default install ships with `replicas: 1` for minimal footprint. To enable ho
 
     kubectl -n migraine-operator-system scale deployment/migraine-operator-controller-manager --replicas=2
 
-Lease object: `Lease/migraine-operator.thegorangers.com` in the namespace the operator runs in.
+Lease object: `Lease/migraine-operator.gorangers.dev` in the namespace the operator runs in.
 
 ## CRD Reference
 

@@ -41,7 +41,7 @@ func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	// Job metadata
 	assert.Equal(t, "production", job.Namespace)
 	assert.Equal(t, "test-job", job.Name)
-	assert.Equal(t, "test-migrations", job.Labels["migraine.thegorangers.com/release"])
+	assert.Equal(t, "test-migrations", job.Labels["migraine.gorangers.dev/release"])
 
 	// Owner reference
 	require.Len(t, job.OwnerReferences, 1)
