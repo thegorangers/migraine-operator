@@ -15,7 +15,7 @@ Older releases will not be patched. Please upgrade.
 ## Reporting a Vulnerability
 
 Please report security issues **privately** by emailing
-**security@thegorangers.com**.
+**security@gorangers.dev**.
 
 Do **not** open public GitHub issues, discussions, or pull requests for
 suspected vulnerabilities.
@@ -51,7 +51,7 @@ Out of scope (report upstream, not here):
 
 - Kubernetes API server, kubelet, or container-runtime vulnerabilities.
 - `migraine` CLI vulnerabilities — those live in the `migraine` repository
-  (same disclosure address: security@thegorangers.com).
+  (same disclosure address: security@gorangers.dev).
 - `migraine-postgresql-grammar` parser vulnerabilities — separate repository.
 - Correctness or safety of *your* migration SQL. Destructive DDL in your
   `.up.sql` / `.down.sql` is your responsibility, not the operator's.
