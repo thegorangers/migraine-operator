@@ -35,6 +35,7 @@ import (
 
 	"github.com/open-policy-agent/cert-controller/pkg/rotator"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -232,12 +233,25 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 	extraDNS := dnsName + ".cluster.local"
 
 	var sec corev1.Secret
+	secretMissing := false
 	if err := cl.Get(ctx, types.NamespacedName{Namespace: ns, Name: secretName}, &sec); err != nil {
-		return fmt.Errorf("get webhook cert secret %s/%s: %w", ns, secretName, err)
+		if !apierrors.IsNotFound(err) {
+			return fmt.Errorf("get webhook cert secret %s/%s: %w", ns, secretName, err)
+		}
+		// First start: the Secret does not exist yet. We'll fall through
+		// to generate a fresh CA + serving cert and Create the Secret
+		// below. Without this branch the operator wedges in CrashLoop on
+		// any fresh deploy until an operator manually pre-creates the
+		// Secret.
+		secretMissing = true
+		sec.Namespace = ns
+		sec.Name = secretName
 	}
 
-	if certPEM, keyPEM, caPEM, ok := readValidCertFromSecret(sec, dnsName); ok {
-		return writeCertFiles(certDir, certPEM, keyPEM, caPEM)
+	if !secretMissing {
+		if certPEM, keyPEM, caPEM, ok := readValidCertFromSecret(sec, dnsName); ok {
+			return writeCertFiles(certDir, certPEM, keyPEM, caPEM)
+		}
 	}
 
 	caPEM, caKeyPEM, certPEM, keyPEM, err := generateCertChain(dnsName, []string{extraDNS})
@@ -251,8 +265,14 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 	sec.Data["ca.key"] = caKeyPEM
 	sec.Data["tls.crt"] = certPEM
 	sec.Data["tls.key"] = keyPEM
-	if err := cl.Update(ctx, &sec); err != nil {
-		return fmt.Errorf("write cert to secret: %w", err)
+	if secretMissing {
+		if err := cl.Create(ctx, &sec); err != nil {
+			return fmt.Errorf("create cert secret %s/%s: %w", ns, secretName, err)
+		}
+	} else {
+		if err := cl.Update(ctx, &sec); err != nil {
+			return fmt.Errorf("write cert to secret: %w", err)
+		}
 	}
 	return writeCertFiles(certDir, certPEM, keyPEM, caPEM)
 }
