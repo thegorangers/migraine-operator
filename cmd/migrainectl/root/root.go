@@ -7,6 +7,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+
+	"github.com/thegorangers/migraine-operator/cmd/migrainectl/helmstoragecmd"
 )
 
 func New() *cobra.Command {
@@ -22,6 +24,7 @@ func New() *cobra.Command {
 	c.PersistentFlags().String("kubeconfig", "", "path to kubeconfig (default: $KUBECONFIG or ~/.kube/config)")
 	c.PersistentFlags().String("context", "", "kubeconfig context to use")
 	c.PersistentFlags().BoolP("verbose", "v", false, "verbose logging")
+	c.AddCommand(helmstoragecmd.New())
 	return c
 }
 
