@@ -51,3 +51,41 @@ func FindLatestDeployed(ctx context.Context, kc kubernetes.Interface, ns, releas
 	}
 	return &Target{Namespace: s.Namespace, Release: release, Revision: int32(v), SecretName: s.Name}, nil
 }
+
+func FindByRevision(ctx context.Context, kc kubernetes.Interface, ns, release string, rev int32) (*Target, error) {
+	sel := fmt.Sprintf("owner=helm,name=%s,version=%d", release, rev)
+	secrets, err := kc.CoreV1().Secrets(ns).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, fmt.Errorf("list secrets in %s: %w", ns, err)
+	}
+	if len(secrets.Items) == 0 {
+		return nil, &NotFoundError{Namespace: ns, Release: fmt.Sprintf("%s@v%d", release, rev)}
+	}
+	s := secrets.Items[0]
+	return &Target{Namespace: s.Namespace, Release: release, Revision: rev, SecretName: s.Name}, nil
+}
+
+func ListAllDeployed(ctx context.Context, kc kubernetes.Interface, extraSelector string) ([]Target, error) {
+	sel := "owner=helm,status=deployed"
+	if extraSelector != "" {
+		sel += "," + extraSelector
+	}
+	secrets, err := kc.CoreV1().Secrets(metav1.NamespaceAll).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, fmt.Errorf("list secrets cluster-wide: %w", err)
+	}
+	out := make([]Target, 0, len(secrets.Items))
+	for _, s := range secrets.Items {
+		v, err := strconv.Atoi(s.Labels["version"])
+		if err != nil {
+			continue
+		}
+		out = append(out, Target{
+			Namespace:  s.Namespace,
+			Release:    s.Labels["name"],
+			Revision:   int32(v),
+			SecretName: s.Name,
+		})
+	}
+	return out, nil
+}
