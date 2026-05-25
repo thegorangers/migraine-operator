@@ -16,5 +16,6 @@ Secret resources with base64 payload. Redirect to a restricted-permission
 file when running against charts with sensitive Secrets.`,
 	}
 	// Subcommands added by Tasks 8-10.
+	c.AddCommand(newGetCmd())
 	return c
 }
