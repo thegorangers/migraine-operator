@@ -16,9 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `migraine.thegorangers.com` → `migraine.gorangers.dev` cutover). See
   [docs/migrainectl/README.md](docs/migrainectl/README.md) and
   [docs/runbooks/crd-group-rename.md](docs/runbooks/crd-group-rename.md).
-  Independent versioning under the `migrainectl/vX.Y.Z` tag prefix;
-  v0.1 ships alongside the operator release, future versions cut on their
-  own cadence.
+  Version-locked to migraine-operator releases; independent
+  `migrainectl/vX.Y.Z` tag scheme planned for v0.2.
 
 ## [v1.2.0] - 2026-05-20
 

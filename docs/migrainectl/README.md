@@ -11,16 +11,26 @@ Design context: [docs/plans/2026-05-25-migrainectl-helm-storage-design.md](../pl
 
 ## Installation
 
-Download a release binary from
-[GitHub Releases](https://github.com/thegorangers/migraine-operator/releases)
-(tag prefix `migrainectl/vX.Y.Z`). Artifacts are published for
-linux/{amd64,arm64} and darwin/{amd64,arm64}.
+`migrainectl` is **version-locked to migraine-operator** for v0.1.x: pick the
+same tag as your operator release. Independent `migrainectl/vX.Y.Z` tags are
+planned for v0.2.
+
+Use the migrainectl from the same tag as your migraine-operator release.
+Browse [GitHub Releases](https://github.com/thegorangers/migraine-operator/releases)
+to find the operator version you're running, then:
+
+```bash
+# tarball (linux/{amd64,arm64}, darwin/{amd64,arm64})
+curl -L -o migrainectl.tar.gz \
+  https://github.com/thegorangers/migraine-operator/releases/download/v<operator-version>/migrainectl_<operator-version>_linux_amd64.tar.gz
+tar -xzf migrainectl.tar.gz
+```
 
 For one-shot in-cluster use:
 
 ```bash
 kubectl run --rm -it migrainectl \
-  --image=ghcr.io/thegorangers/migrainectl:v0.1.0 \
+  --image=ghcr.io/thegorangers/migrainectl:<operator-version> \
   --restart=Never \
   -- helm-storage fix-apiversion --all-namespaces \
        --from migraine.thegorangers.com \
