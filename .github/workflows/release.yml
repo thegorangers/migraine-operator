@@ -104,3 +104,82 @@ jobs:
             --type spdxjson \
             --predicate sbom.spdx.json \
             "${{ steps.ko.outputs.digest }}"
+
+      - name: Build and push migrainectl image
+        id: ko-migrainectl
+        env:
+          KO_DOCKER_REPO: ghcr.io/thegorangers/migrainectl
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          # Same stdout-capture pattern as the operator build above: the
+          # printed ref is the multi-arch index digest that the :VERSION
+          # and :latest tags resolve to. Signing that digest avoids the
+          # orphan-signature trap from --image-refs per-platform manifests.
+          ko build ./cmd/migrainectl \
+            --bare \
+            --platform=linux/amd64,linux/arm64 \
+            --tags="${VERSION},latest" \
+            --sbom=spdx \
+            --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
+            --image-label="org.opencontainers.image.description=migrainectl: out-of-band CLI for Helm release storage rewriting" \
+            --image-label="org.opencontainers.image.licenses=Apache-2.0" \
+            --image-label="org.opencontainers.image.version=${VERSION}" \
+            > migrainectl-image-ref.txt
+          DIGEST=$(cat migrainectl-image-ref.txt)
+          echo "Resolved migrainectl image index digest: ${DIGEST}"
+          case "${DIGEST}" in
+            *@sha256:*) ;;
+            *) echo "::error::ko did not return a digest ref: ${DIGEST}"; exit 1 ;;
+          esac
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign migrainectl image (keyless)
+        run: cosign sign --yes "${{ steps.ko-migrainectl.outputs.digest }}"
+
+      - name: Generate migrainectl SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.ko-migrainectl.outputs.digest }}
+          format: spdx-json
+          output-file: migrainectl-sbom.spdx.json
+
+      - name: Attest migrainectl SBOM (keyless)
+        run: |
+          cosign attest --yes \
+            --type spdxjson \
+            --predicate migrainectl-sbom.spdx.json \
+            "${{ steps.ko-migrainectl.outputs.digest }}"
+
+  release-binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target:
+          - { os: linux,  arch: amd64 }
+          - { os: linux,  arch: arm64 }
+          - { os: darwin, arch: amd64 }
+          - { os: darwin, arch: arm64 }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build migrainectl
+        env:
+          GOOS: ${{ matrix.target.os }}
+          GOARCH: ${{ matrix.target.arch }}
+        run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          OUT=migrainectl_${VERSION}_${GOOS}_${GOARCH}
+          go build -ldflags "-s -w" -o "${OUT}" ./cmd/migrainectl
+          tar czf "${OUT}.tar.gz" "${OUT}"
+
+      - name: Attach binary to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: migrainectl_*.tar.gz
