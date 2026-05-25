@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **migrainectl v0.1.0** — new out-of-band CLI binary for cluster operations.
+  Ships the `helm-storage` toolkit (`get`, `patch`, `fix-apiversion`) for
+  rewriting Helm v3 release storage Secrets after a CRD API-group rename
+  (replaces the ad-hoc Python script previously circulated for the
+  `migraine.thegorangers.com` → `migraine.gorangers.dev` cutover). See
+  [docs/migrainectl/README.md](docs/migrainectl/README.md) and
+  [docs/runbooks/crd-group-rename.md](docs/runbooks/crd-group-rename.md).
+  Independent versioning under the `migrainectl/vX.Y.Z` tag prefix;
+  v0.1 ships alongside the operator release, future versions cut on their
+  own cadence.
+
 ## [v1.2.0] - 2026-05-20
 
 ### Added
