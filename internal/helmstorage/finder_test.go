@@ -65,3 +65,49 @@ func TestFindLatestDeployedMultipleDeployedIsError(t *testing.T) {
 		t.Fatalf("expected AmbiguousDeployedError, got %T %v", err, err)
 	}
 }
+
+func TestFindByRevisionPicksExact(t *testing.T) {
+	ctx := context.Background()
+	kc := fake.NewSimpleClientset(
+		newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "superseded", "1", nil),
+		newHelmSecret("sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", nil),
+	)
+	got, err := FindByRevision(ctx, kc, "ns", "foo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SecretName != "sh.helm.release.v1.foo.v1" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestListAllDeployedAcrossNamespaces(t *testing.T) {
+	ctx := context.Background()
+	kc := fake.NewSimpleClientset(
+		newHelmSecret("sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", nil),
+		newHelmSecret("sh.helm.release.v1.b.v3", "ns2", "b", "deployed", "3", nil),
+		newHelmSecret("sh.helm.release.v1.c.v2", "ns3", "c", "superseded", "2", nil), // excluded
+	)
+	got, err := ListAllDeployed(ctx, kc, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got %d targets, want 2: %+v", len(got), got)
+	}
+}
+
+func TestListAllDeployedWithExtraSelector(t *testing.T) {
+	ctx := context.Background()
+	a := newHelmSecret("sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", nil)
+	a.Labels["team"] = "fuud"
+	b := newHelmSecret("sh.helm.release.v1.b.v1", "ns2", "b", "deployed", "1", nil)
+	kc := fake.NewSimpleClientset(a, b)
+	got, err := ListAllDeployed(ctx, kc, "team=fuud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Release != "a" {
+		t.Errorf("got %+v", got)
+	}
+}
