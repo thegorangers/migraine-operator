@@ -8,6 +8,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/thegorangers/migraine-operator/cmd/migrainectl/exiterr"
 	hs "github.com/thegorangers/migraine-operator/internal/helmstorage"
 )
 
@@ -31,13 +32,17 @@ func newGetCmd() *cobra.Command {
 				target, err = hs.FindLatestDeployed(ctx, kc, namespace, args[0])
 			}
 			if err != nil {
-				return err
+				return mapFinderErr(err)
 			}
 			sec, err := kc.CoreV1().Secrets(target.Namespace).Get(ctx, target.SecretName, metav1.GetOptions{})
 			if err != nil {
 				return err
 			}
-			rel, err := hs.Decode(sec.Data["release"])
+			raw, ok := sec.Data["release"]
+			if !ok {
+				return exiterr.New(4, "secret %s/%s has no release payload", target.Namespace, target.SecretName)
+			}
+			rel, err := hs.Decode(raw)
 			if err != nil {
 				return err
 			}

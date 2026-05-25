@@ -3,10 +3,13 @@ package helmstoragecmd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/thegorangers/migraine-operator/cmd/migrainectl/exiterr"
 )
 
 func TestGetOutputsManifest(t *testing.T) {
@@ -76,5 +79,20 @@ func TestGetWithRevisionPicksThatRevision(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "old-manifest") {
 		t.Errorf("expected v1 manifest, got %q", out.String())
+	}
+}
+
+func TestGetNotFoundReturnsExitCode2(t *testing.T) {
+	kc := fake.NewSimpleClientset()
+	defer withFakeClient(t, kc)()
+	root := newRootForTest()
+	root.SetArgs([]string{"helm-storage", "get", "missing", "-n", "ns", "-o", "manifest"})
+	err := root.ExecuteContext(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	var x *exiterr.Err
+	if !errors.As(err, &x) || x.Code != 2 {
+		t.Fatalf("expected exiterr.Err with Code=2, got %T %v", err, err)
 	}
 }
