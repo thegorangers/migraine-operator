@@ -18,5 +18,6 @@ file when running against charts with sensitive Secrets.`,
 	// Subcommands added by Tasks 8-10.
 	c.AddCommand(newGetCmd())
 	c.AddCommand(newPatchCmd())
+	c.AddCommand(newFixAPIVersionCmd())
 	return c
 }
