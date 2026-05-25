@@ -21,6 +21,35 @@ During v1.3 cutover this was patched with an ad-hoc Python script (preserved in 
 
 Ship a first-class CLI command that automates the Helm-storage rewrite, with proper dry-run, idempotency, mass-mode (all namespaces), and unit/integration test coverage. Tool must work for any CRD group rename in any Helm-managed cluster, not just MigraineRelease.
 
+## Preconditions
+
+The tool assumes the cluster meets these conditions; failure modes outside them are out of scope:
+
+- **Helm v3 storage** (Secrets, not ConfigMaps). Helm v2 EOL'd; not supported.
+- **No admission webhook on Helm Secrets.** Some clusters install Kyverno/Gatekeeper policies marking `type=helm.sh/release.v1` Secrets as immutable or auto-rejecting `Update`. If present, `migrainectl` Updates will fail; user must temporarily exempt the namespace. Documented in `--help` and runbook.
+- **No Helm-side integrity check on `data.release`.** Verified against `helm/helm` `pkg/storage/driver/secrets.go`: the release payload is the only field Helm reads; there is no separate checksum field validated at upgrade time. Substituting bytes in `release.manifest` and re-encoding produces a payload Helm accepts. **This must be re-verified at every Helm major version bump.**
+- **YAML quoting in manifest.** Substring replacement on `manifest` matches `apiVersion: foo.example.com/` literally. Charts that render `apiVersion: "foo.example.com/v1"` (quoted) will not match the default substitution. `fix-apiversion` applies both quoted and unquoted variants. Custom `patch --replace` is caller's responsibility.
+
+## RBAC
+
+Minimum permissions the user/ServiceAccount running `migrainectl` needs:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: migrainectl-helm-storage
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "update"]
+    # update is required; patch is insufficient because Helm release Secrets
+    # use immutable-by-default mode in some setups and we replace the whole
+    # `release` data field.
+```
+
+`--all-namespaces` requires cluster-scope binding; single-release mode can be namespace-scoped via a `Role` + `RoleBinding`.
+
 ## Non-goals
 
 - Web UI / interactive TUI.
@@ -98,13 +127,29 @@ Persistent flags: `--kubeconfig`, `--context`, `-v/--verbose`, `--log-format=tex
 
 ### Error behavior
 
+Cobra returns exit 1 on any `RunE` error by default. Distinct exit codes require typed-error mapping in `cmd/migrainectl/main.go`:
+
+```go
+type ExitErr struct{ Code int; Err error }
+func (e *ExitErr) Error() string { return e.Err.Error() }
+// in main(): if e := root.Execute(); e != nil { if x, ok := e.(*ExitErr); ok { os.Exit(x.Code) }; os.Exit(1) }
+```
+
 | Case | Exit | stderr |
 |------|------|--------|
 | Release not found | 2 | `release <X> not found in namespace <Y>` |
 | Substitution finds nothing (already migrated) | 0 | `skip: already migrated` (logged, not error) |
-| Multiple `deployed` revisions (defensive — shouldn't happen) | 3 | requires explicit `--revision` |
+| Multiple `deployed` revisions (defensive — shouldn't happen) | 3 | `multiple deployed revisions; specify --revision` |
 | Mass-mode partial failure | 1 | summary of failed namespaces; successful ones still patched |
 | `client-go` API error | 4 | wrapped error |
+
+### Signal handling
+
+Root command wraps `cmd.ExecuteContext` with `signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)`. In mass-mode the loop checks `ctx.Err()` between targets; on SIGINT the in-flight `Update` completes, remaining targets are skipped, summary reports `<N> not attempted (interrupted)`, exit 130.
+
+### Dry-run secret-leak warning
+
+`--dry-run` prints the manifest diff to stdout. Helm-rendered manifests can embed `Secret` resources with base64 values. In mass-mode across CI/shared terminals this leaks plaintext-of-base64 secrets to logs. Documented in `--help` and runbook; users with sensitive charts should redirect dry-run output to a file with restricted permissions (`umask 077; ... > /tmp/diff`).
 
 ### Key types (sketch)
 
@@ -231,3 +276,5 @@ None — all 6 design decisions confirmed during brainstorm session 2026-05-25.
 - **`--all-revisions` flag** — rejected: rewriting history Secrets makes `helm history` lie; no real benefit because post-rename rollback is impossible anyway.
 - **Backup secret before patch** — rejected: `--dry-run` is the safety mechanism; operator can re-render from chart if a real disaster strikes.
 - **`kubectl exec` wrapper** instead of `client-go` — rejected: stringly-typed JSON parsing, requires kubectl in PATH, harder to test; operator-repo already has `client-go`.
+- **Interactive `y/N` confirm in mass-mode** — rejected: `--dry-run` is the inspection mechanism; interactive prompts break CI usage.
+- **`--backup-secret`** — rejected: `--dry-run` covers safety; backup Secrets confuse `helm history` and Helm garbage collection.
