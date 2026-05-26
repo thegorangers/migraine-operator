@@ -1,0 +1,27 @@
+# Opt-in component: multi-replica + PodDisruptionBudget + soft anti-affinity.
+#
+# Usage (in your overlay):
+#   resources:
+#     - github.com/thegorangers/migraine-operator/config/default?ref=v1.4.0
+#   components:
+#     - github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v1.4.0
+#
+# Effect: replicas bumped to 2, PDB with minAvailable=1, soft podAntiAffinity
+# spreads pods across hostnames where possible. Webhook Service balances
+# across both pods; leader election keeps a single active reconciler.
+# See README "Production deployment".
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - pdb.yaml
+
+patches:
+  - path: replicas-patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager
+  - path: anti-affinity-patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager
