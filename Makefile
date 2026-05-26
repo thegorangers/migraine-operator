@@ -234,3 +234,7 @@ endef
 define gomodver
 $(shell go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' $(1) 2>/dev/null)
 endef
+
+.PHONY: build-migrainectl
+build-migrainectl: ## Build migrainectl CLI binary.
+	go build -o bin/migrainectl ./cmd/migrainectl
