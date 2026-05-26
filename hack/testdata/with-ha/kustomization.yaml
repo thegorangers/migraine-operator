@@ -1,0 +1,6 @@
+# Test fixture for hack/test-kustomize.sh — verifies the HA component
+# composes onto the default base. NOT for production use.
+resources:
+  - ../../../config/default
+components:
+  - ../../../config/components/high-availability
