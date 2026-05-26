@@ -144,6 +144,19 @@ func main() {
 		setupLog.Error(err, "Failed to provision webhook serving cert")
 		os.Exit(1)
 	}
+	// Webhook server is NOT gated on leader election: controller-runtime's
+	// webhook.Server implements manager.Runnable WITHOUT NeedLeaderElection()=true,
+	// so it starts on every replica. This is critical for HA — kube-apiserver's
+	// admission timeout (~10s) is shorter than a typical leader failover window
+	// (15-30s), so non-leader replicas MUST keep serving admissions to avoid
+	// blocking apply during a leader switch.
+	//
+	// cert-controller's rotator IS leader-gated (RequireLeaderElection: true
+	// below) — only the leader provisions/rotates the cert. Non-leaders pick up
+	// rotated certs via the projected Secret mount + fsnotify in webhook.Server
+	// (kubelet sync ~60s default).
+	//
+	// Regression test: internal/controller/webhook_ha_test.go.
 	if err := rotator.AddRotator(mgr, &rotator.CertRotator{
 		SecretKey: types.NamespacedName{
 			Namespace: ns,
@@ -192,6 +205,10 @@ func main() {
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+		setupLog.Error(err, "unable to set up webhook readiness check")
 		os.Exit(1)
 	}
 
