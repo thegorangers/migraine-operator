@@ -1,5 +1,13 @@
 # Test fixture for hack/test-kustomize.sh — verifies the HA component
 # composes onto the default base. NOT for production use.
+#
+# This fixture intentionally uses the simple `resources: [config/default]`
+# + `components: [...high-availability]` pattern. As called out in the README's
+# "Production deployment" section, this produces a PDB with the raw name
+# `controller-manager` (the inner config/default's namePrefix doesn't
+# propagate to outer-layer resources). Selector still matches because PDB
+# selectors are label-based; the test only asserts on label/kind presence.
+# Real users should follow the overlay-pattern shown in the README.
 resources:
   - ../../../config/default
 components:
