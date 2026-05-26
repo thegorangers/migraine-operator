@@ -153,6 +153,8 @@ jobs:
   release-binaries:
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # softprops/action-gh-release@v2 creates the GH Release
     strategy:
       matrix:
         target:
