@@ -18,16 +18,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"flag"
 	"fmt"
-	"math/big"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -50,6 +45,7 @@ import (
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
 	webhookv1beta1 "github.com/thegorangers/migraine-operator/internal/webhook/v1beta1"
+	"github.com/thegorangers/migraine-operator/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -148,6 +144,19 @@ func main() {
 		setupLog.Error(err, "Failed to provision webhook serving cert")
 		os.Exit(1)
 	}
+	// Webhook server is NOT gated on leader election: controller-runtime's
+	// webhook.Server implements manager.Runnable WITHOUT NeedLeaderElection()=true,
+	// so it starts on every replica. This is critical for HA — kube-apiserver's
+	// admission timeout (~10s) is shorter than a typical leader failover window
+	// (15-30s), so non-leader replicas MUST keep serving admissions to avoid
+	// blocking apply during a leader switch.
+	//
+	// cert-controller's rotator IS leader-gated (RequireLeaderElection: true
+	// below) — only the leader provisions/rotates the cert. Non-leaders pick up
+	// rotated certs via the projected Secret mount + fsnotify in webhook.Server
+	// (kubelet sync ~60s default).
+	//
+	// Regression test: internal/controller/webhook_ha_test.go.
 	if err := rotator.AddRotator(mgr, &rotator.CertRotator{
 		SecretKey: types.NamespacedName{
 			Namespace: ns,
@@ -196,6 +205,10 @@ func main() {
 	}
 	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
+		setupLog.Error(err, "unable to set up webhook readiness check")
 		os.Exit(1)
 	}
 
@@ -250,11 +263,11 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 
 	if !secretMissing {
 		if certPEM, keyPEM, caPEM, ok := readValidCertFromSecret(sec, dnsName); ok {
-			return writeCertFiles(certDir, certPEM, keyPEM, caPEM)
+			return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
 		}
 	}
 
-	caPEM, caKeyPEM, certPEM, keyPEM, err := generateCertChain(dnsName, []string{extraDNS})
+	caPEM, caKeyPEM, certPEM, keyPEM, err := webhookcert.GenerateChain(dnsName, []string{extraDNS})
 	if err != nil {
 		return fmt.Errorf("generate cert chain: %w", err)
 	}
@@ -274,7 +287,7 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 			return fmt.Errorf("write cert to secret: %w", err)
 		}
 	}
-	return writeCertFiles(certDir, certPEM, keyPEM, caPEM)
+	return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
 }
 
 func readValidCertFromSecret(sec corev1.Secret, dnsName string) (cert, key, ca []byte, ok bool) {
@@ -300,72 +313,6 @@ func readValidCertFromSecret(sec corev1.Secret, dnsName string) (cert, key, ca [
 		return cert, key, ca, true
 	}
 	return nil, nil, nil, false
-}
-
-func generateCertChain(dnsName string, extraDNS []string) (caPEM, caKeyPEM, certPEM, keyPEM []byte, err error) {
-	now := time.Now()
-	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	caTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "migraine-operator-ca", Organization: []string{"thegorangers"}},
-		// DNSNames must include the CA name: cert-controller's validCACert
-		// verifies the CA cert with VerifyOptions.DNSName = CAName. Without
-		// this SAN the rotator treats our bootstrap CA as invalid, generates
-		// its own, and injects a CA bundle that doesn't match the serving
-		// cert the webhook server already loaded — TLS verification fails.
-		DNSNames:              []string{"migraine-operator-ca"},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.AddDate(10, 0, 0),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-	}
-	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	caCert, err := x509.ParseCertificate(caDER)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	srvKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	srvTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: dnsName},
-		DNSNames:     append([]string{dnsName}, extraDNS...),
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.AddDate(1, 0, 0),
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	srvDER, err := x509.CreateCertificate(rand.Reader, srvTmpl, caCert, &srvKey.PublicKey, caKey)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	caPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
-	caKeyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(caKey)})
-	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srvDER})
-	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(srvKey)})
-	return caPEM, caKeyPEM, certPEM, keyPEM, nil
-}
-
-func writeCertFiles(certDir string, cert, key, ca []byte) error {
-	if err := os.MkdirAll(certDir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(certDir, "tls.crt"), cert, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(certDir, "tls.key"), key, 0o600); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(certDir, "ca.crt"), ca, 0o600)
 }
 
 // getPodNamespace resolves the namespace the operator is running in. The pod

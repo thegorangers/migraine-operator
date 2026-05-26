@@ -48,13 +48,13 @@ func newGetCmd() *cobra.Command {
 			}
 			switch output {
 			case "manifest":
-				fmt.Fprint(cmd.OutOrStdout(), rel.Manifest)
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), rel.Manifest)
 			case "yaml":
 				b, _ := yaml.Marshal(map[string]any{"manifest": rel.Manifest})
-				cmd.OutOrStdout().Write(b)
+				_, _ = cmd.OutOrStdout().Write(b)
 			default: // json
 				b, _ := json.MarshalIndent(map[string]any{"manifest": rel.Manifest}, "", "  ")
-				fmt.Fprintln(cmd.OutOrStdout(), string(b))
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 			}
 			return nil
 		},

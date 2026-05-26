@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Zero-downtime upgrades** by default: Deployment uses `RollingUpdate`
+  strategy (`maxSurge: 1, maxUnavailable: 0`) and the readiness probe is
+  gated on the webhook server's `StartedChecker` — new pods must have a
+  bound webhook listener before they replace old pods. Closes the
+  rolling-update overlap window.
+- **Opt-in HA via kustomize component**
+  `config/components/high-availability/` — adds a `PodDisruptionBudget`
+  with `minAvailable: 1`, bumps replicas to 2, and applies a soft
+  `podAntiAffinity` (hostname topology). See README "Production deployment".
+- **Webhook leader-gating regression test**
+  (`internal/controller/webhook_ha_test.go`) proves non-leader replicas
+  continue serving admission requests during leader failover.
+- **`internal/webhookcert/` package** extracted from `cmd/main.go` —
+  shared cert generation between the operator and HA test suite.
 - **migrainectl v0.1.0** — new out-of-band CLI binary for cluster operations.
   Ships the `helm-storage` toolkit (`get`, `patch`, `fix-apiversion`) for
   rewriting Helm v3 release storage Secrets after a CRD API-group rename

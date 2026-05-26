@@ -76,20 +76,20 @@ func runFix(cmd *cobra.Command, ctx context.Context, kc kubernetes.Interface,
 		res := hs.Patch(ctx, kc, t, reps, dryRun)
 		switch {
 		case res.Err != nil:
-			fmt.Fprintf(cmd.ErrOrStderr(), "FAIL %s/%s: %v\n", t.Namespace, t.SecretName, res.Err)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "FAIL %s/%s: %v\n", t.Namespace, t.SecretName, res.Err)
 			failed++
 		case !res.Changed:
-			fmt.Fprintf(cmd.ErrOrStderr(), "skip %s/%s: already migrated\n", t.Namespace, t.SecretName)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "skip %s/%s: already migrated\n", t.Namespace, t.SecretName)
 			skipped++
 		case dryRun:
-			fmt.Fprintf(cmd.OutOrStdout(), "--- %s/%s ---\n%s", t.Namespace, t.SecretName, res.Diff)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "--- %s/%s ---\n%s", t.Namespace, t.SecretName, res.Diff)
 			patched++
 		default:
-			fmt.Fprintf(cmd.ErrOrStderr(), "OK   %s/%s (rev %d)\n", t.Namespace, t.SecretName, t.Revision)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "OK   %s/%s (rev %d)\n", t.Namespace, t.SecretName, t.Revision)
 			patched++
 		}
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(),
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 		"summary: %d patched, %d skipped, %d failed, %d not attempted (interrupted)\n",
 		patched, skipped, failed, interrupted)
 	if interrupted > 0 {
