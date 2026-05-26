@@ -79,10 +79,13 @@ func decodeRaw(b []byte) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gzip reader: %w", err)
 	}
-	defer gz.Close()
 	jb, err := io.ReadAll(gz)
 	if err != nil {
+		_ = gz.Close()
 		return nil, fmt.Errorf("gunzip: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return nil, fmt.Errorf("gzip close: %w", err)
 	}
 	var m map[string]any
 	if err := json.Unmarshal(jb, &m); err != nil {

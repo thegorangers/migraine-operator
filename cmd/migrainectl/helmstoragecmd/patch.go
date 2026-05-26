@@ -36,14 +36,14 @@ func newPatchCmd() *cobra.Command {
 				return exiterr.New(4, "patch: %w", res.Err)
 			}
 			if !res.Changed {
-				fmt.Fprintln(cmd.ErrOrStderr(), "skip: already matches desired state")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "skip: already matches desired state")
 				return nil
 			}
 			if dryRun {
-				fmt.Fprint(cmd.OutOrStdout(), res.Diff)
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), res.Diff)
 				return nil
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "patched %s/%s\n", target.Namespace, target.SecretName)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "patched %s/%s\n", target.Namespace, target.SecretName)
 			return nil
 		},
 	}

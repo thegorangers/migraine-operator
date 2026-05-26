@@ -14,7 +14,7 @@ func TestPatchCmdDryRunPrintsDiffNoWrite(t *testing.T) {
 	manifest := "apiVersion: old/v1\n"
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1", manifest)
 	origPayload := sec.Data["release"]
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()

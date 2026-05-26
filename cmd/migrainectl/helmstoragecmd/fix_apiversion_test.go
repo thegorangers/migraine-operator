@@ -31,7 +31,7 @@ func readManifest(t *testing.T, kc *fake.Clientset, ns, name string) string {
 func TestFixAPIVersionSingleRelease(t *testing.T) {
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		"apiVersion: old.example.com/v1\n")
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
@@ -47,7 +47,7 @@ func TestFixAPIVersionSingleRelease(t *testing.T) {
 }
 
 func TestFixAPIVersionAllNamespaces(t *testing.T) {
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		realisticHelmSecret(t, "sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", "apiVersion: old.x/v1\n"),
 		realisticHelmSecret(t, "sh.helm.release.v1.b.v1", "ns2", "b", "deployed", "1", "apiVersion: old.x/v1\n"),
 	)
@@ -68,7 +68,7 @@ func TestFixAPIVersionAllNamespaces(t *testing.T) {
 }
 
 func TestFixAPIVersionAllNamespacesPartialFailure(t *testing.T) {
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		realisticHelmSecret(t, "sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", "apiVersion: old.x/v1\n"),
 		realisticHelmSecret(t, "sh.helm.release.v1.b.v1", "ns2", "b", "deployed", "1", "apiVersion: old.x/v1\n"),
 	)
@@ -98,7 +98,7 @@ func TestFixAPIVersionAllNamespacesPartialFailure(t *testing.T) {
 }
 
 func TestFixAPIVersionRejectsMutuallyExclusiveFlags(t *testing.T) {
-	defer withFakeClient(t, fake.NewSimpleClientset())()
+	defer withFakeClient(t, fake.NewClientset())()
 	root := newRootForTest()
 	root.SetArgs([]string{"helm-storage", "fix-apiversion",
 		"--all-namespaces", "--release", "foo", "-n", "ns",
@@ -109,7 +109,7 @@ func TestFixAPIVersionRejectsMutuallyExclusiveFlags(t *testing.T) {
 }
 
 func TestFixAPIVersionRequiresOneOfReleaseOrAll(t *testing.T) {
-	defer withFakeClient(t, fake.NewSimpleClientset())()
+	defer withFakeClient(t, fake.NewClientset())()
 	root := newRootForTest()
 	root.SetArgs([]string{"helm-storage", "fix-apiversion", "--from", "a", "--to", "b"})
 	if err := root.ExecuteContext(context.Background()); err == nil {
@@ -118,7 +118,7 @@ func TestFixAPIVersionRequiresOneOfReleaseOrAll(t *testing.T) {
 }
 
 func TestFixAPIVersionRequiresBothReleaseAndNamespace(t *testing.T) {
-	defer withFakeClient(t, fake.NewSimpleClientset())()
+	defer withFakeClient(t, fake.NewClientset())()
 	cases := [][]string{
 		{"helm-storage", "fix-apiversion", "--release", "foo", "--from", "a", "--to", "b"}, // no -n
 		{"helm-storage", "fix-apiversion", "-n", "ns", "--from", "a", "--to", "b"},         // no --release
@@ -135,7 +135,7 @@ func TestFixAPIVersionRequiresBothReleaseAndNamespace(t *testing.T) {
 func TestFixAPIVersionQuotedAndUnquotedBothRewritten(t *testing.T) {
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		"apiVersion: old.x/v1\n---\napiVersion: \"old.x/v1\"\n")
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
