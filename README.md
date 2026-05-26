@@ -75,6 +75,117 @@ The default install ships with `replicas: 1` for minimal footprint. To enable ho
 
 Lease object: `Lease/migraine-operator.gorangers.dev` in the namespace the operator runs in.
 
+## Production deployment
+
+### Default (single replica, zero-downtime upgrades)
+
+`kubectl apply -k config/default` deploys migraine-operator with `replicas: 1`
+and a `RollingUpdate` strategy (`maxSurge: 1, maxUnavailable: 0`). On chart
+upgrade, the new pod must pass readiness (which now includes the webhook
+server's `StartedChecker`) before the old pod terminates — the webhook
+Service endpoint set covers both pods during the overlap, so admission
+traffic is never refused. Single-replica installs survive most operational
+needs.
+
+The single-replica gap: node drains (cluster autoscaler, k8s patch upgrades)
+reschedule the pod to another node with ~30-60s of webhook unavailability.
+Most MigraineRelease workflows tolerate this — Helm Jobs retry on transient
+admission failures.
+
+### Opt-in HA (multi-replica + PodDisruptionBudget + anti-affinity)
+
+The `high-availability` kustomize Component layers onto the base manifests.
+It is meant to be added *at the same level* as the resources it modifies —
+i.e. inside your own overlay that owns `namePrefix` and `namespace`. Example:
+
+```yaml
+# my-overlay/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: migraine-operator-system
+namePrefix: migraine-operator-
+
+resources:
+  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v1.4.0
+  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v1.4.0
+  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v1.4.0
+  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v1.4.0
+
+components:
+  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v1.4.0
+```
+
+Effect: `replicas: 2`, `PodDisruptionBudget` with `minAvailable: 1`, soft
+`podAntiAffinity` (hostname topology, preferred), all rendered under your
+overlay's `namePrefix`. Webhook Service balances across both pods; leader
+election keeps one active reconciler. `kubectl drain` of either node
+succeeds (PDB allows 1 of 2 to evict).
+
+> **Note on overlay structure:** simply composing
+> `resources: [.../config/default]` + `components: [...high-availability]`
+> at one level produces a PDB without the inner namespace's `namePrefix`
+> (because Kustomize transformers run only on the layer that declared them).
+> The selector matches regardless — PodDisruptionBudget selectors are
+> label-based — but the resource name is cosmetically inconsistent.
+> Prefer the overlay pattern shown above where your overlay owns
+> `namePrefix`/`namespace` and lists `config/crd`, `config/rbac`,
+> `config/manager`, `config/webhook` directly.
+
+**When to enable HA:**
+- Frequent node rotations (autoscaler-managed pools, k8s patch cadence ≥ weekly)
+- Frequent operator deployments where a 30-60s admission gap would block them
+- SLO that requires admission availability ≥ 99.95%
+
+**When NOT to enable:**
+- Dev/staging clusters
+- Single-node clusters (the soft anti-affinity still allows both replicas to
+  schedule, but PDB `minAvailable=1` will block `kubectl drain` of the only node)
+- Resource-constrained environments — multi-replica doubles CPU/RAM cost for
+  failover only (it is NOT horizontal scaling — see below)
+
+### Leader election rationale
+
+Multi-replica is **failover, not horizontal scaling**. Exactly one replica is
+the active reconciler at any time (via a `coordination.k8s.io/v1` Lease named
+`migraine-operator.gorangers.dev`). The others stand by and take over within
+~15-30s if the leader becomes unresponsive.
+
+- **HPA is not supported** — the lease has a hard ceiling of one active worker.
+  Extra HPA replicas only increase resource cost and lease-renewal contention.
+- **Webhook serves on all replicas** — admission requests need <10s response
+  time; gating webhooks behind leader election would block admissions during
+  failover. controller-runtime intentionally does NOT leader-gate webhook
+  servers. (Regression test: `internal/controller/webhook_ha_test.go`.)
+- **cert-controller IS leader-gated** — only the leader provisions and rotates
+  the webhook serving cert. Non-leaders pick up rotated certs via the projected
+  Secret mount + `fsnotify` (kubelet refresh ~60s default).
+
+### Troubleshooting
+
+**Stale lease after an ungraceful crash.** If the operator was force-killed
+and no replica is taking over, the lease may be held by a dead identity for
+the full lease duration (~30s). To force re-election:
+
+```bash
+kubectl -n migraine-operator-system delete lease migraine-operator.gorangers.dev
+```
+
+Wait 30s before manually deleting; controller-runtime usually recovers on its own.
+
+**Webhook 503 on non-leader after cert rotation.** Rare but possible: kubelet's
+projected-Secret refresh is ~60s by default, so a non-leader can serve the
+previous cert briefly after rotation. If admission against one specific replica
+keeps failing, delete that pod to force a re-mount:
+
+```bash
+kubectl -n migraine-operator-system delete pod <pod-name>
+```
+
+**Split-brain (two leaders).** Impossible while the lease coordinator
+(kube-apiserver + etcd) is reachable. If you observe two pods claiming
+leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
+
 ## CRD Reference
 
 ### Spec fields
