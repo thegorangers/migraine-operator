@@ -21,7 +21,7 @@ func TestPatchWritesUpdatedManifest(t *testing.T) {
 	})
 	sec := newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		map[string][]byte{"release": raw})
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 
 	target := Target{Namespace: "ns", Release: "foo", Revision: 1, SecretName: sec.Name}
 	res := Patch(ctx, kc, target, []Replacement{{Old: "old.example.com/", New: "new.example.com/"}}, false)
@@ -55,7 +55,7 @@ func TestPatchDryRunDoesNotWriteAndDiffIsMeaningful(t *testing.T) {
 	raw := helmEncode(t, map[string]any{"name": "foo", "manifest": manifest})
 	sec := newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		map[string][]byte{"release": raw})
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 
 	target := Target{Namespace: "ns", Release: "foo", SecretName: sec.Name}
 	res := Patch(ctx, kc, target, []Replacement{{Old: "old/", New: "new/"}}, true)
@@ -81,7 +81,7 @@ func TestPatchIdempotentNoop(t *testing.T) {
 	raw := helmEncode(t, map[string]any{"name": "foo", "manifest": "apiVersion: new/v1\n"})
 	sec := newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		map[string][]byte{"release": raw})
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 
 	target := Target{Namespace: "ns", Release: "foo", SecretName: sec.Name}
 	res := Patch(ctx, kc, target, []Replacement{{Old: "old/", New: "new/"}}, false)
@@ -98,7 +98,7 @@ func TestPatchPropagatesUpdateError(t *testing.T) {
 	raw := helmEncode(t, map[string]any{"manifest": "apiVersion: old/v1\n"})
 	sec := newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1",
 		map[string][]byte{"release": raw})
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	kc.PrependReactor("update", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("boom from admission webhook")
 	})

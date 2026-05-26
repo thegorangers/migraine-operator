@@ -29,7 +29,7 @@ func newHelmSecret(name, ns, release, status, version string, data map[string][]
 
 func TestFindLatestDeployedReturnsTheOneDeployed(t *testing.T) {
 	ctx := context.Background()
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "superseded", "1", nil),
 		newHelmSecret("sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", nil),
 		newHelmSecret("sh.helm.release.v1.foo.v3", "ns", "foo", "failed", "3", nil),
@@ -44,7 +44,7 @@ func TestFindLatestDeployedReturnsTheOneDeployed(t *testing.T) {
 }
 
 func TestFindLatestDeployedNotFound(t *testing.T) {
-	kc := fake.NewSimpleClientset()
+	kc := fake.NewClientset()
 	_, err := FindLatestDeployed(context.Background(), kc, "ns", "missing")
 	var nf *NotFoundError
 	if !errors.As(err, &nf) {
@@ -55,7 +55,7 @@ func TestFindLatestDeployedNotFound(t *testing.T) {
 func TestFindLatestDeployedMultipleDeployedIsError(t *testing.T) {
 	// Defensive: Helm should never have two `deployed` revisions, but if it
 	// does (storage corruption), we refuse rather than guess.
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1", nil),
 		newHelmSecret("sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", nil),
 	)
@@ -68,7 +68,7 @@ func TestFindLatestDeployedMultipleDeployedIsError(t *testing.T) {
 
 func TestFindByRevisionPicksExact(t *testing.T) {
 	ctx := context.Background()
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		newHelmSecret("sh.helm.release.v1.foo.v1", "ns", "foo", "superseded", "1", nil),
 		newHelmSecret("sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", nil),
 	)
@@ -83,7 +83,7 @@ func TestFindByRevisionPicksExact(t *testing.T) {
 
 func TestListAllDeployedAcrossNamespaces(t *testing.T) {
 	ctx := context.Background()
-	kc := fake.NewSimpleClientset(
+	kc := fake.NewClientset(
 		newHelmSecret("sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", nil),
 		newHelmSecret("sh.helm.release.v1.b.v3", "ns2", "b", "deployed", "3", nil),
 		newHelmSecret("sh.helm.release.v1.c.v2", "ns3", "c", "superseded", "2", nil), // excluded
@@ -102,7 +102,7 @@ func TestListAllDeployedWithExtraSelector(t *testing.T) {
 	a := newHelmSecret("sh.helm.release.v1.a.v1", "ns1", "a", "deployed", "1", nil)
 	a.Labels["team"] = "fuud"
 	b := newHelmSecret("sh.helm.release.v1.b.v1", "ns2", "b", "deployed", "1", nil)
-	kc := fake.NewSimpleClientset(a, b)
+	kc := fake.NewClientset(a, b)
 	got, err := ListAllDeployed(ctx, kc, "team=fuud")
 	if err != nil {
 		t.Fatal(err)

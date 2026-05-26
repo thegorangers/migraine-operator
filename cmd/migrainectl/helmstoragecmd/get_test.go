@@ -15,7 +15,7 @@ import (
 func TestGetOutputsManifest(t *testing.T) {
 	manifest := "apiVersion: foo.example.com/v1\nkind: Bar\n"
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v7", "ns", "foo", "deployed", "7", manifest)
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
@@ -32,7 +32,7 @@ func TestGetOutputsManifest(t *testing.T) {
 
 func TestGetOutputJSON(t *testing.T) {
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1", "x: y\n")
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
@@ -49,7 +49,7 @@ func TestGetOutputJSON(t *testing.T) {
 
 func TestGetOutputYAML(t *testing.T) {
 	sec := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "deployed", "1", "x: y\n")
-	kc := fake.NewSimpleClientset(sec)
+	kc := fake.NewClientset(sec)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
@@ -67,7 +67,7 @@ func TestGetOutputYAML(t *testing.T) {
 func TestGetWithRevisionPicksThatRevision(t *testing.T) {
 	v1 := realisticHelmSecret(t, "sh.helm.release.v1.foo.v1", "ns", "foo", "superseded", "1", "old-manifest\n")
 	v2 := realisticHelmSecret(t, "sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", "new-manifest\n")
-	kc := fake.NewSimpleClientset(v1, v2)
+	kc := fake.NewClientset(v1, v2)
 	defer withFakeClient(t, kc)()
 
 	root := newRootForTest()
@@ -83,7 +83,7 @@ func TestGetWithRevisionPicksThatRevision(t *testing.T) {
 }
 
 func TestGetNotFoundReturnsExitCode2(t *testing.T) {
-	kc := fake.NewSimpleClientset()
+	kc := fake.NewClientset()
 	defer withFakeClient(t, kc)()
 	root := newRootForTest()
 	root.SetArgs([]string{"helm-storage", "get", "missing", "-n", "ns", "-o", "manifest"})
