@@ -10,6 +10,11 @@ permissions:
   #   - release: anchore/sbom-action attaches SBOM JSON to the GH Release
   #   - release-binaries: softprops/action-gh-release creates the Release
   contents: write
+  # actions: read — anchore/sbom-action uploads SBOM as a workflow artifact
+  # and then downloads it back to attach to the Release; download needs
+  # actions:read. (When `permissions:` is set explicitly, all unlisted
+  # scopes default to none — including actions.)
+  actions: read
   packages: write
   # id-token is required for keyless cosign signing: the job exchanges a
   # GitHub OIDC token for a short-lived Sigstore Fulcio cert. No long-lived
