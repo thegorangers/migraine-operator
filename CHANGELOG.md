@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Pinned the build toolchain to `go1.25.12`.** `go.mod` declared
+  `go 1.25.0` and every workflow resolves its Go version via
+  `go-version-file: go.mod`, so the operator image was built with a toolchain
+  carrying 20 reachable stdlib advisories (`crypto/x509`, `crypto/tls`,
+  `net/http`, `net/url`, `net/textproto`, `mime`, `html/template`, `os`,
+  `net`). Added as a separate `toolchain` directive to leave the `go`
+  directive — and thus the minimum Go version — untouched.
+- **`golang.org/x/net` v0.49.0 → v0.56.0** — GO-2026-5026 and GO-2026-4918.
+- **`golang.org/x/text` v0.33.0 → v0.39.0+ (landed on v0.40.0)** —
+  GO-2026-5970, infinite loop on invalid input in `norm.Form`.
+- `golang.org/x/sys`, `golang.org/x/term`, `golang.org/x/tools` and
+  `golang.org/x/sync` moved as compatible upgrades required by the above.
+
+`govulncheck ./...` now reports no vulnerabilities.
+
 ### Added
 
 - **Zero-downtime upgrades** by default: Deployment uses `RollingUpdate`
