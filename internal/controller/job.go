@@ -9,6 +9,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash, deployId).
@@ -35,7 +36,44 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId s
 // to inspect a failed Job's logs but short enough that history doesn't pile up across deploys.
 const defaultJobTTL int32 = 86400
 
-func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, jobName string) *batchv1.Job {
+// historyVolumeName and historyMountPath name the archived catalogue of the
+// version currently applied.
+//
+// The mount path is a convention shared with migraine rather than a flag the
+// operator passes: an unknown flag would break every deployment still running
+// an older migraine image, whereas a directory an older binary never looks at
+// costs nothing.
+// migrationsTarKey is where CI puts the base64-encoded tar of the migration
+// directory, and where an archived catalogue keeps the same bytes.
+const migrationsTarKey = "migrations.tar.b64"
+
+const (
+	historyVolumeName = "migrations-history"
+	historyMountPath  = "/work/history"
+)
+
+// HistoryConfigMapName is the archive holding the catalogue that produced the
+// currently applied schema, keyed by its content hash.
+//
+// Keyed by hash and not by tag: the same tag can carry different catalogues —
+// that is why the controller already tracks migrationsHash — and keying by tag
+// would let one silently overwrite another.
+func HistoryConfigMapName(releaseName, migrationsHash string) string {
+	return fmt.Sprintf("%s-migrations-%s", releaseName, shortHash(migrationsHash))
+}
+
+func shortHash(h string) string {
+	const width = 12
+	if len(h) > width {
+		return h[:width]
+	}
+
+	return h
+}
+
+func buildMigrationJob(
+	release *migrav1alpha1.MigraineRelease, migrationTag, jobName, historyHash string,
+) *batchv1.Job {
 	backoffLimit := int32(0)
 
 	ttl := defaultJobTTL
@@ -99,6 +137,37 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 		}}
 	}
 
+	// The archived catalogue is attached on every run. The operator cannot
+	// tell a rollback from a forward apply — direction is decided by migraine
+	// from the state of the database, and tags here are opaque strings with no
+	// ordering — so it supplies the data and lets migraine decide whether the
+	// data is needed.
+	volumeMounts := []corev1.VolumeMount{migrationsMount}
+
+	if historyHash != "" {
+		volumes = append(volumes, corev1.Volume{
+			Name: historyVolumeName,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: HistoryConfigMapName(release.Name, historyHash),
+					},
+					// Optional matters: without it a missing archive leaves the
+					// pod in ContainerCreating indefinitely — a hang rather than
+					// a failure — and the archive is legitimately absent on a
+					// first deploy, with history disabled, or after eviction.
+					Optional: ptr.To(true),
+				},
+			},
+		})
+
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      historyVolumeName,
+			MountPath: historyMountPath,
+			ReadOnly:  true,
+		})
+	}
+
 	// Convert imagePullSecrets.
 	pullSecrets := make([]corev1.LocalObjectReference, 0, len(release.Spec.ImagePullSecrets))
 	for _, name := range release.Spec.ImagePullSecrets {
@@ -117,7 +186,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptrBool(true),
+				Controller: ptr.To(true),
 			}},
 		},
 		Spec: batchv1.JobSpec{
@@ -143,7 +212,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 								},
 							},
 						}},
-						VolumeMounts: []corev1.VolumeMount{migrationsMount},
+						VolumeMounts: volumeMounts,
 					}},
 					Volumes: volumes,
 				},
@@ -158,8 +227,4 @@ func buildMigraineArgs(migrationTag string) []string {
 		args = append(args, "--tag", migrationTag)
 	}
 	return args
-}
-
-func ptrBool(b bool) *bool {
-	return &b
 }

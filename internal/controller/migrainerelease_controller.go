@@ -54,7 +54,11 @@ type MigraineReleaseReconciler struct {
 // +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
+// Archived migration catalogues are ConfigMaps the controller owns, so it
+// needs create and delete on them. This widens the operator's surface: the
+// ClusterRole grants those verbs on ConfigMaps in every namespace, and RBAC
+// offers no way to narrow create to a name pattern.
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -329,7 +333,17 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	release.Spec.Tag = tag
 
 	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId)
-	job := buildMigrationJob(release, migrationTag, jobName)
+
+	// Archive the catalogue this run is about to use, before it runs. Doing it
+	// on success instead would leave no archive in the case the archive exists
+	// for: rolling back a release whose migration Job failed.
+	if err := r.archiveCatalogue(ctx, release, migrationTag, migrationsHash); err != nil {
+		log.Error(err, "failed to archive migration catalogue", "hash", migrationsHash)
+	}
+
+	// The archive to mount is the one that produced the schema in the database
+	// right now, which is what status records — not the catalogue of this run.
+	job := buildMigrationJob(release, migrationTag, jobName, release.Status.MigrationsHash)
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Another reconcile (or a previous one with stale cache) already created this Job.
