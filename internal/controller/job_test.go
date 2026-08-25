@@ -36,7 +36,7 @@ func newTestRelease() *migrav1alpha1.MigraineRelease {
 
 func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	release := newTestRelease()
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	// Job metadata
 	assert.Equal(t, "production", job.Namespace)
@@ -95,7 +95,7 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 		},
 	}
 
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	// InitContainer untars migrations from ConfigMap
 	require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
@@ -126,7 +126,7 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 func TestBuildMigrationJob_ImagePullSecrets(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.ImagePullSecrets = []string{"gitlab-registry", "ghcr-pull-secret"}
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	require.Len(t, job.Spec.Template.Spec.ImagePullSecrets, 2)
 	assert.Equal(t, "gitlab-registry", job.Spec.Template.Spec.ImagePullSecrets[0].Name)
@@ -136,7 +136,7 @@ func TestBuildMigrationJob_ImagePullSecrets(t *testing.T) {
 func TestBuildMigrationJob_DefaultPath(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Source.Path = ""
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	initC := job.Spec.Template.Spec.InitContainers[0]
 	assert.Contains(t, initC.Command, "/migrations")
@@ -144,7 +144,7 @@ func TestBuildMigrationJob_DefaultPath(t *testing.T) {
 
 func TestBuildMigrationJob_BackoffLimit(t *testing.T) {
 	release := newTestRelease()
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	require.NotNil(t, job.Spec.BackoffLimit)
 	assert.Equal(t, int32(0), *job.Spec.BackoffLimit)
@@ -153,7 +153,7 @@ func TestBuildMigrationJob_BackoffLimit(t *testing.T) {
 func TestBuildMigrationJob_DefaultTTL(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.JobTTLSecondsAfterFinished = nil
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 	assert.Equal(t, defaultJobTTL, *job.Spec.TTLSecondsAfterFinished)
@@ -163,7 +163,7 @@ func TestBuildMigrationJob_ExplicitTTL(t *testing.T) {
 	release := newTestRelease()
 	ttl := int32(3600)
 	release.Spec.JobTTLSecondsAfterFinished = &ttl
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 	assert.Equal(t, int32(3600), *job.Spec.TTLSecondsAfterFinished)
@@ -173,7 +173,7 @@ func TestBuildMigrationJob_ZeroTTL(t *testing.T) {
 	release := newTestRelease()
 	zero := int32(0)
 	release.Spec.JobTTLSecondsAfterFinished = &zero
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	require.NotNil(t, job.Spec.TTLSecondsAfterFinished)
 	assert.Equal(t, int32(0), *job.Spec.TTLSecondsAfterFinished, "explicit 0 must be honored, not replaced by default")
@@ -181,7 +181,7 @@ func TestBuildMigrationJob_ZeroTTL(t *testing.T) {
 
 func TestBuildMigrationJob_WithMigrationTag(t *testing.T) {
 	release := newTestRelease()
-	job := buildMigrationJob(release, "v1.0.0", "test-job")
+	job := buildMigrationJob(release, "v1.0.0", "test-job", "")
 
 	mainC := job.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations", "--tag", "v1.0.0"}, mainC.Args)
@@ -189,7 +189,7 @@ func TestBuildMigrationJob_WithMigrationTag(t *testing.T) {
 
 func TestBuildMigrationJob_WithoutMigrationTag(t *testing.T) {
 	release := newTestRelease()
-	job := buildMigrationJob(release, "", "test-job")
+	job := buildMigrationJob(release, "", "test-job", "")
 
 	mainC := job.Spec.Template.Spec.Containers[0]
 	assert.Equal(t, []string{"apply", "--yes", "-d", "/work/migrations"}, mainC.Args)

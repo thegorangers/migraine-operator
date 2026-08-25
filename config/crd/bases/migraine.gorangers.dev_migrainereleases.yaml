@@ -99,6 +99,16 @@ spec:
                 required:
                 - secretRef
                 type: object
+              historyLimit:
+                description: |-
+                  historyLimit is how many migration catalogues are archived per release,
+                  so a rollback can read the down migrations that exist only in the
+                  version being rolled back from. The archive of the currently applied
+                  catalogue is never evicted regardless of this number. 0 disables
+                  archiving, leaving only the copies recorded at apply time.
+                format: int32
+                minimum: 0
+                type: integer
               imagePullSecrets:
                 description: imagePullSecrets are names of Secrets for pulling container
                   images.
@@ -391,6 +401,16 @@ spec:
                 required:
                 - secretRef
                 type: object
+              historyLimit:
+                description: |-
+                  historyLimit is how many migration catalogues are archived per release,
+                  so a rollback can read the down migrations that exist only in the
+                  version being rolled back from. The archive of the currently applied
+                  catalogue is never evicted regardless of this number. 0 disables
+                  archiving, leaving only the copies recorded at apply time.
+                format: int32
+                minimum: 0
+                type: integer
               imagePullSecrets:
                 description: imagePullSecrets are names of Secrets for pulling container
                   images.

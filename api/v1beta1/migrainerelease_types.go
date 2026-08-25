@@ -138,6 +138,15 @@ type MigraineReleaseSpec struct {
 	// imagePullSecrets are names of Secrets for pulling container images.
 	// +optional
 	ImagePullSecrets []string `json:"imagePullSecrets,omitempty"`
+	// historyLimit is how many migration catalogues are archived per release,
+	// so a rollback can read the down migrations that exist only in the
+	// version being rolled back from. The archive of the currently applied
+	// catalogue is never evicted regardless of this number. 0 disables
+	// archiving, leaving only the copies recorded at apply time.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	HistoryLimit *int32 `json:"historyLimit,omitempty"`
+
 	// jobTTLSecondsAfterFinished controls how long the migration Job lingers
 	// after it finishes (Complete or Failed). When set, it is written to the
 	// created Job's spec.ttlSecondsAfterFinished so the k8s TTL controller
