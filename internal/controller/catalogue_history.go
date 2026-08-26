@@ -67,7 +67,7 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 			Labels: map[string]string{
 				labelRelease: release.Name,
 				labelTag:     migrationTag,
-				labelHash:    migrationsHash,
+				labelHash:    hashLabelValue(migrationsHash),
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1alpha1.GroupVersion.String(),
@@ -123,7 +123,7 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	for i := range keep {
 		item := &keep[i]
 
-		if item.Labels[labelHash] == protected {
+		if item.Labels[labelHash] == hashLabelValue(protected) {
 			continue
 		}
 

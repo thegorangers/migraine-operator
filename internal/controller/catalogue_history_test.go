@@ -189,3 +189,37 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 
 	require.NotEmpty(t, archiveNames(t, cl), "yet the applied catalogue must be archived")
 }
+
+// Real hashes arrive as "sha256:ebe2620df364a5d13". A colon is legal in
+// neither an object name nor a label value, so the algorithm prefix has to be
+// stripped — the earlier unit test used a bare hex string and so never saw
+// this. The cluster did: every archive creation failed on validation.
+func TestHistoryConfigMapName_HandlesAlgorithmPrefixedHashes(t *testing.T) {
+	t.Parallel()
+
+	name := HistoryConfigMapName("cart-service", "sha256:ebe2620df364a5d13")
+
+	require.NotContains(t, name, ":", "an object name cannot contain a colon")
+	require.Regexp(t, `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, name)
+	require.LessOrEqual(t, len(name), 253)
+}
+
+func TestHashLabelValue_IsAValidLabel(t *testing.T) {
+	t.Parallel()
+
+	v := hashLabelValue("sha256:ebe2620df364a5d13")
+
+	require.NotContains(t, v, ":")
+	require.Regexp(t, `^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`, v)
+	require.LessOrEqual(t, len(v), 63)
+}
+
+// Two catalogues differing only after the prefix must still get distinct names.
+func TestHistoryConfigMapName_StaysDistinct(t *testing.T) {
+	t.Parallel()
+
+	a := HistoryConfigMapName("svc", "sha256:aaaaaaaaaaaaaaaaaa")
+	b := HistoryConfigMapName("svc", "sha256:bbbbbbbbbbbbbbbbbb")
+
+	require.NotEqual(t, a, b)
+}
