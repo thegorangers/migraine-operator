@@ -80,7 +80,7 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 
 	// Pre-existing Job with the deterministic name the reconcile will compute.
 	// No migrationsHash for image-source release, so hash input is "v1.2.0||".
-	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "", "")
+	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage)
 	existingJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      existingName,
@@ -123,14 +123,14 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
-	n1 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "")
-	n2 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "")
+	n1 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
+	n2 := migrationJobName("place-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
 	assert.Equal(t, n1, n2, "same inputs must yield same name")
 
-	n3 := migrationJobName("place-service", "abc123", "v0.0.3", "sha256:deadbeef", "")
+	n3 := migrationJobName("place-service", "abc123", "v0.0.3", "sha256:deadbeef", "", "img")
 	assert.NotEqual(t, n1, n3, "different migrationTag must change name")
 
-	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "")
+	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "", "img")
 	assert.LessOrEqual(t, len(long), 63)
 }
 
@@ -1224,7 +1224,7 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	// Baseline completed Job, whose name matches what a reconciler would compute for the
 	// CURRENT desired state IF deployId were not mixed into the hash. This models the bug:
 	// without wiring deployId, the reconciler adopts this stale Job on rollback retry.
-	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "")
+	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "", release.Spec.MigraineImage)
 	baselineJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      baselineName,

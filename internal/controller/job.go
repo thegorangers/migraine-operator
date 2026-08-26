@@ -18,9 +18,15 @@ import (
 // deployId is a per-deploy nonce (e.g. CI pipeline+job ID); it ensures a retry of a prior deploy
 // produces a distinct Job name so the operator re-runs the migration instead of adopting a stale
 // completed Job with the same (tag, migrationTag, migrationsHash).
-func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId string) string {
+//
+// The migraine image is part of the identity too. Without it, upgrading the
+// image is invisible to the controller: it finds a Job with the same name,
+// adopts the failed run made by the previous image and never retries with the
+// new one — a release then stays Failed across an upgrade until someone
+// deletes the Job by hand.
+func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, migraineImage string) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId)
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId, migraineImage)
 	short := hex.EncodeToString(h.Sum(nil))[:10]
 
 	prefix := fmt.Sprintf("%s-migrate-", releaseName)

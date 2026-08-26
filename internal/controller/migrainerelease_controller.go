@@ -332,7 +332,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
-	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId)
+	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage)
 
 	// Archive the catalogue this run is about to use, before it runs. Doing it
 	// on success instead would leave no archive in the case the archive exists
