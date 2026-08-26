@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -68,10 +69,48 @@ func HistoryConfigMapName(releaseName, migrationsHash string) string {
 	return fmt.Sprintf("%s-migrations-%s", releaseName, shortHash(migrationsHash))
 }
 
+// shortHash reduces a content hash to something a Kubernetes object name can
+// hold.
+//
+// Hashes arrive carrying their algorithm — "sha256:ebe2620df364a5d13" — and a
+// colon is legal in neither an object name nor a label value, so the prefix is
+// dropped rather than truncated into.
 func shortHash(h string) string {
 	const width = 12
+
+	if i := strings.LastIndex(h, ":"); i >= 0 {
+		h = h[i+1:]
+	}
+
+	h = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return -1
+		}
+	}, h)
+
 	if len(h) > width {
-		return h[:width]
+		h = h[:width]
+	}
+
+	return h
+}
+
+// hashLabelValue renders a content hash as a label value: same sanitising, but
+// labels allow the full 63 characters.
+func hashLabelValue(h string) string {
+	const maxLabelLen = 63
+
+	if i := strings.LastIndex(h, ":"); i >= 0 {
+		h = h[i+1:]
+	}
+
+	if len(h) > maxLabelLen {
+		h = h[:maxLabelLen]
 	}
 
 	return h
