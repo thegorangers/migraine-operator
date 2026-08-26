@@ -4,6 +4,11 @@ import (
 	"context"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +24,7 @@ func historyScheme(t *testing.T) *runtime.Scheme {
 
 	s := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, batchv1.AddToScheme(s))
 	require.NoError(t, migrav1alpha1.AddToScheme(s))
 
 	return s
@@ -133,4 +139,53 @@ func TestArchiveCatalogue_ZeroLimitDisables(t *testing.T) {
 	require.NoError(t, r.archiveCatalogue(context.Background(), releaseWithSource(&zero), "v1", "hash"))
 
 	require.Empty(t, archiveNames(t, c))
+}
+
+// The archive has to exist for the catalogue that produced the schema in the
+// database right now, because that is the one holding the down migrations a
+// rollback needs. Creating it only when a Job runs leaves every service
+// without one after the operator is upgraded: the catalogue is already
+// applied, so no Job runs, so no archive appears — and the first rollback,
+// the case the archive exists for, finds nothing.
+func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *testing.T) {
+	t.Parallel()
+
+	//nolint:exhaustruct
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "svc", UID: "uid-1"},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag:    "img-tag",
+			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+		},
+	}
+
+	//nolint:exhaustruct
+	source := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "svc"},
+		Data:       map[string]string{migrationsTarKey: "dGFyLWJ5dGVz", "tag": "img-tag"},
+	}
+
+	hash := hashConfigMapData(source.Data)
+
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseApplied,
+		CurrentTag:     "img-tag",
+		MigrationsHash: hash,
+	}
+
+	scheme := historyScheme(t)
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(release, source).WithStatusSubresource(release).Build()
+
+	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(10)}
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "svc", Namespace: "svc"}})
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(context.Background(), &jobs))
+	require.Empty(t, jobs.Items, "nothing to migrate, so no Job")
+
+	require.NotEmpty(t, archiveNames(t, cl), "yet the applied catalogue must be archived")
 }

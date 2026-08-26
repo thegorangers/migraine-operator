@@ -129,6 +129,15 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		migrationsHash = hash
 	}
 
+	// Archive the catalogue we can see, whatever happens next. Doing it only
+	// when a Job is launched leaves an already-applied catalogue with no
+	// archive — and after this operator is first rolled out, every release is
+	// in exactly that state: applied, nothing to do, no Job, no archive. The
+	// first rollback, the case the archive exists for, would find nothing.
+	if err := r.archiveCatalogue(ctx, &release, migrationTag, migrationsHash); err != nil {
+		log.Error(err, "failed to archive migration catalogue", "hash", migrationsHash)
+	}
+
 	// Resolve per-deploy nonce (e.g. "${CI_PIPELINE_ID}-${CI_JOB_ID}"). Empty when deployIdFrom
 	// is not set — preserves deterministic names for services on the old CI contract.
 	deployId, err := resolveDeployID(ctx, r.Client, &release)
@@ -333,13 +342,6 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	release.Spec.Tag = tag
 
 	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage)
-
-	// Archive the catalogue this run is about to use, before it runs. Doing it
-	// on success instead would leave no archive in the case the archive exists
-	// for: rolling back a release whose migration Job failed.
-	if err := r.archiveCatalogue(ctx, release, migrationTag, migrationsHash); err != nil {
-		log.Error(err, "failed to archive migration catalogue", "hash", migrationsHash)
-	}
 
 	// The archive to mount is the one that produced the schema in the database
 	// right now, which is what status records — not the catalogue of this run.
