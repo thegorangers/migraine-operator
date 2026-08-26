@@ -197,8 +197,8 @@ func TestBuildMigrationJob_WithoutMigrationTag(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicForSameInputs(t *testing.T) {
-	a := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100")
-	b := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100")
+	a := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img")
+	b := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img")
 	assert.Equal(t, a, b, "same inputs must produce same job name (controller-runtime retry, stale cache)")
 }
 
@@ -206,20 +206,20 @@ func TestMigrationJobName_DifferentDeployIdProducesDifferentName(t *testing.T) {
 	// Rollback scenario: (tag, migrationTag, migrationsHash) identical to a previously-completed
 	// Job, but deployId differs (GitLab retry assigns new CI_JOB_ID). Must produce a different name
 	// so the operator creates a fresh Job instead of adopting the stale completed one.
-	baseline := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741")
-	retry := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859")
+	baseline := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741", "img")
+	retry := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859", "img")
 	assert.NotEqual(t, baseline, retry, "different deployId must produce different job name")
 }
 
 func TestMigrationJobName_EmptyDeployIdBackwardCompat(t *testing.T) {
 	// Services on old CI without deployId: empty string, deterministic behavior preserved.
-	a := migrationJobName("svc", "tag1", "v1", "sha:x", "")
-	b := migrationJobName("svc", "tag1", "v1", "sha:x", "")
+	a := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img")
+	b := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img")
 	assert.Equal(t, a, b)
 }
 
 func TestMigrationJobName_PrefixedWithReleaseName(t *testing.T) {
-	name := migrationJobName("my-service", "tag1", "v1", "sha:x", "nonce")
+	name := migrationJobName("my-service", "tag1", "v1", "sha:x", "nonce", "img")
 	assert.Contains(t, name, "my-service-migrate-")
 	assert.LessOrEqual(t, len(name), 63, "k8s name length limit")
 }
