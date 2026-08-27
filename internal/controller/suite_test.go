@@ -65,6 +65,12 @@ var _ = BeforeSuite(func() {
 
 	// +kubebuilder:scaffold:scheme
 
+	// TestMain already started an environment for the package; reuse it
+	// rather than paying for a second API server.
+	if testEnv != nil && k8sClient != nil {
+		return
+	}
+
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
@@ -89,6 +95,11 @@ var _ = BeforeSuite(func() {
 var _ = AfterSuite(func() {
 	By("tearing down the test environment")
 	cancel()
+
+	// TestMain owns the environment it started.
+	if testEnv == nil {
+		return
+	}
 	Eventually(func() error {
 		return testEnv.Stop()
 	}, time.Minute, time.Second).Should(Succeed())
