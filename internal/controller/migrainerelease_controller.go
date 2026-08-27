@@ -54,7 +54,11 @@ type MigraineReleaseReconciler struct {
 // +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch
+// Archived migration catalogues are ConfigMaps the controller owns, so it
+// needs create and delete on them. This widens the operator's surface: the
+// ClusterRole grants those verbs on ConfigMaps in every namespace, and RBAC
+// offers no way to narrow create to a name pattern.
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
@@ -123,6 +127,20 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			return ctrl.Result{RequeueAfter: requeueInterval}, nil
 		}
 		migrationsHash = hash
+	}
+
+	// Archive the catalogue we can see, whatever happens next. Doing it only
+	// when a Job is launched leaves an already-applied catalogue with no
+	// archive — and after this operator is first rolled out, every release is
+	// in exactly that state: applied, nothing to do, no Job, no archive. The
+	// first rollback, the case the archive exists for, would find nothing.
+	archiveErr := r.archiveCatalogue(ctx, &release, migrationTag, migrationsHash)
+	if archiveErr != nil {
+		log.Error(archiveErr, "failed to archive migration catalogue", "hash", migrationsHash)
+	}
+
+	if err := r.recordArchiveOutcome(ctx, &release, archiveErr); err != nil {
+		log.Error(err, "failed to record the archiving outcome")
 	}
 
 	// Resolve per-deploy nonce (e.g. "${CI_PIPELINE_ID}-${CI_JOB_ID}"). Empty when deployIdFrom
@@ -328,8 +346,11 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
-	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId)
-	job := buildMigrationJob(release, migrationTag, jobName)
+	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage)
+
+	// The archive to mount is the one that produced the schema in the database
+	// right now, which is what status records — not the catalogue of this run.
+	job := buildMigrationJob(release, migrationTag, jobName, release.Status.MigrationsHash)
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Another reconcile (or a previous one with stale cache) already created this Job.
@@ -555,4 +576,27 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 	}
 
 	return requests
+}
+
+// recordArchiveOutcome puts the result of archiving on the release, so a
+// failure is visible on the object rather than only in the controller's log.
+func (r *MigraineReleaseReconciler) recordArchiveOutcome(
+	ctx context.Context, release *migrainev1alpha1.MigraineRelease, archiveErr error,
+) error {
+	msg := ""
+	if archiveErr != nil {
+		msg = archiveErr.Error()
+	}
+
+	if release.Status.ArchiveError == msg {
+		return nil
+	}
+
+	release.Status.ArchiveError = msg
+
+	if err := r.Status().Update(ctx, release); err != nil {
+		return fmt.Errorf("update archive status: %w", err)
+	}
+
+	return nil
 }

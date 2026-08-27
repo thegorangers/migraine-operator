@@ -99,6 +99,16 @@ spec:
                 required:
                 - secretRef
                 type: object
+              historyLimit:
+                description: |-
+                  historyLimit is how many migration catalogues are archived per release,
+                  so a rollback can read the down migrations that exist only in the
+                  version being rolled back from. The archive of the currently applied
+                  catalogue is never evicted regardless of this number. 0 disables
+                  archiving, leaving only the copies recorded at apply time.
+                format: int32
+                minimum: 0
+                type: integer
               imagePullSecrets:
                 description: imagePullSecrets are names of Secrets for pulling container
                   images.
@@ -201,6 +211,15 @@ spec:
           status:
             description: status defines the observed state of MigraineRelease.
             properties:
+              archiveError:
+                description: |-
+                  archiveError says why the migration catalogue could not be archived, and
+                  is empty when it could. Archiving is not a precondition for migrating —
+                  a failure here is logged and the release proceeds — which is how a
+                  malformed archive name once failed on every release for days while every
+                  release stayed green. A person looking at the object should be able to
+                  see that the history a future rollback depends on is not being written.
+                type: string
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.
@@ -391,6 +410,16 @@ spec:
                 required:
                 - secretRef
                 type: object
+              historyLimit:
+                description: |-
+                  historyLimit is how many migration catalogues are archived per release,
+                  so a rollback can read the down migrations that exist only in the
+                  version being rolled back from. The archive of the currently applied
+                  catalogue is never evicted regardless of this number. 0 disables
+                  archiving, leaving only the copies recorded at apply time.
+                format: int32
+                minimum: 0
+                type: integer
               imagePullSecrets:
                 description: imagePullSecrets are names of Secrets for pulling container
                   images.
@@ -493,6 +522,15 @@ spec:
           status:
             description: status defines the observed state of MigraineRelease.
             properties:
+              archiveError:
+                description: |-
+                  archiveError says why the migration catalogue could not be archived, and
+                  is empty when it could. Archiving is not a precondition for migrating —
+                  a failure here is logged and the release proceeds — which is how a
+                  malformed archive name once failed on every release for days while every
+                  release stayed green. A person looking at the object should be able to
+                  see that the history a future rollback depends on is not being written.
+                type: string
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.

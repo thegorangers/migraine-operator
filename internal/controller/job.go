@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 )
 
 // migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash, deployId).
@@ -17,9 +19,15 @@ import (
 // deployId is a per-deploy nonce (e.g. CI pipeline+job ID); it ensures a retry of a prior deploy
 // produces a distinct Job name so the operator re-runs the migration instead of adopting a stale
 // completed Job with the same (tag, migrationTag, migrationsHash).
-func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId string) string {
+//
+// The migraine image is part of the identity too. Without it, upgrading the
+// image is invisible to the controller: it finds a Job with the same name,
+// adopts the failed run made by the previous image and never retries with the
+// new one — a release then stays Failed across an upgrade until someone
+// deletes the Job by hand.
+func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, migraineImage string) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId)
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId, migraineImage)
 	short := hex.EncodeToString(h.Sum(nil))[:10]
 
 	prefix := fmt.Sprintf("%s-migrate-", releaseName)
@@ -35,7 +43,90 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId s
 // to inspect a failed Job's logs but short enough that history doesn't pile up across deploys.
 const defaultJobTTL int32 = 86400
 
-func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, jobName string) *batchv1.Job {
+// historyVolumeName and historyMountPath name the archived catalogue of the
+// version currently applied.
+//
+// The mount path is a convention shared with migraine rather than a flag the
+// operator passes: an unknown flag would break every deployment still running
+// an older migraine image, whereas a directory an older binary never looks at
+// costs nothing.
+// migrationsTarKey is where CI puts the base64-encoded tar of the migration
+// directory, and where an archived catalogue keeps the same bytes.
+const migrationsTarKey = "migrations.tar.b64"
+
+const (
+	historyRawMountPath  = "/raw-history"
+	historyVolumeName    = "migrations-history"
+	historyRawVolumeName = "migrations-history-raw"
+	historyMountPath     = "/work/history"
+)
+
+// HistoryConfigMapName is the archive holding the catalogue that produced the
+// currently applied schema, keyed by its content hash.
+//
+// Keyed by hash and not by tag: the same tag can carry different catalogues —
+// that is why the controller already tracks migrationsHash — and keying by tag
+// would let one silently overwrite another.
+func HistoryConfigMapName(releaseName, migrationsHash string) string {
+	const maxNameLen = 253
+
+	name := fmt.Sprintf("%s-migrations-%s", releaseName, shortHash(migrationsHash))
+	if len(name) > maxNameLen {
+		name = name[:maxNameLen]
+	}
+
+	return name
+}
+
+// shortHash reduces a content hash to something a Kubernetes object name can
+// hold.
+//
+// Hashes arrive carrying their algorithm — "sha256:ebe2620df364a5d13" — and a
+// colon is legal in neither an object name nor a label value, so the prefix is
+// dropped rather than truncated into.
+func shortHash(h string) string {
+	if i := strings.LastIndex(h, ":"); i >= 0 {
+		h = h[i+1:]
+	}
+
+	h = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+			return r
+		case r >= 'A' && r <= 'Z':
+			return r + ('a' - 'A')
+		default:
+			return -1
+		}
+	}, h)
+
+	// Not truncated. The hash is what keeps two catalogues from sharing an
+	// archive, and cutting it to a fixed width undoes that for any pair whose
+	// hashes begin alike — silently, which is the failure keying by hash
+	// exists to prevent. A sha256 digest plus a release name stays well inside
+	// the 253-character limit for an object name.
+	return h
+}
+
+// hashLabelValue renders a content hash as a label value: same sanitising, but
+// labels allow the full 63 characters.
+func hashLabelValue(h string) string {
+	const maxLabelLen = 63
+
+	if i := strings.LastIndex(h, ":"); i >= 0 {
+		h = h[i+1:]
+	}
+
+	if len(h) > maxLabelLen {
+		h = h[:maxLabelLen]
+	}
+
+	return h
+}
+
+func buildMigrationJob(
+	release *migrav1alpha1.MigraineRelease, migrationTag, jobName, historyHash string,
+) *batchv1.Job {
 	backoffLimit := int32(0)
 
 	ttl := defaultJobTTL
@@ -99,6 +190,63 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 		}}
 	}
 
+	// The archived catalogue is attached on every run. The operator cannot
+	// tell a rollback from a forward apply — direction is decided by migraine
+	// from the state of the database, and tags here are opaque strings with no
+	// ordering — so it supplies the data and lets migraine decide whether the
+	// data is needed.
+	volumeMounts := []corev1.VolumeMount{migrationsMount}
+
+	if historyHash != "" {
+		historyRawMount := corev1.VolumeMount{
+			Name: historyRawVolumeName, MountPath: historyRawMountPath, ReadOnly: true,
+		}
+		historyMount := corev1.VolumeMount{Name: historyVolumeName, MountPath: historyMountPath}
+
+		volumes = append(volumes,
+			corev1.Volume{
+				Name: historyRawVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: HistoryConfigMapName(release.Name, historyHash),
+						},
+						// Optional matters: without it a missing archive leaves
+						// the pod in ContainerCreating indefinitely — a hang
+						// rather than a failure — and the archive is
+						// legitimately absent on a first deploy, with history
+						// disabled, or after eviction.
+						Optional: ptr.To(true),
+					},
+				},
+			},
+			corev1.Volume{
+				Name:         historyVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			},
+		)
+
+		// The archive holds the catalogue the way CI ships it: one
+		// base64-encoded tar. Mounted straight, the history directory would
+		// contain that single file and no .down.sql at all, and the rollback
+		// would silently fall back to the copy recorded at apply time.
+		//
+		// The archive may be absent, so extraction must not fail the pod:
+		// missing history is a fallback, not an error.
+		initContainers = append(initContainers, corev1.Container{
+			Name:         "untar-history",
+			Image:        "busybox:1.37",
+			Command:      []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
+			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
+		})
+
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      historyVolumeName,
+			MountPath: historyMountPath,
+			ReadOnly:  true,
+		})
+	}
+
 	// Convert imagePullSecrets.
 	pullSecrets := make([]corev1.LocalObjectReference, 0, len(release.Spec.ImagePullSecrets))
 	for _, name := range release.Spec.ImagePullSecrets {
@@ -117,7 +265,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptrBool(true),
+				Controller: ptr.To(true),
 			}},
 		},
 		Spec: batchv1.JobSpec{
@@ -143,7 +291,7 @@ func buildMigrationJob(release *migrav1alpha1.MigraineRelease, migrationTag, job
 								},
 							},
 						}},
-						VolumeMounts: []corev1.VolumeMount{migrationsMount},
+						VolumeMounts: volumeMounts,
 					}},
 					Volumes: volumes,
 				},
@@ -160,6 +308,23 @@ func buildMigraineArgs(migrationTag string) []string {
 	return args
 }
 
-func ptrBool(b bool) *bool {
-	return &b
+// HistoryExtractScript is the shell that unpacks an archived catalogue into
+// the directory migraine searches for down migrations.
+//
+// It is exported so a test can run this exact string rather than a
+// paraphrase of it. The contract it implements spans two repositories — the
+// operator produces the directory, migraine reads it — and neither side's
+// tests could see the other. What slipped through that gap was mounting the
+// archive as the tar CI ships instead of its contents: the directory held one
+// .b64 file, migraine found no .down.sql, and the rollback fell back to the
+// copy recorded at apply time while still reporting success.
+//
+// A missing archive is not an error: no history is a documented fallback.
+func HistoryExtractScript(rawDir, destDir string) string {
+	archive := rawDir + "/" + migrationsTarKey
+
+	return "if [ -f " + archive + " ]; then " +
+		"base64 -d " + archive + " | tar -xf - -C " + destDir +
+		" && chmod -R 755 " + destDir + "; " +
+		"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"
 }

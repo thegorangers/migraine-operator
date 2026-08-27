@@ -1,0 +1,149 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"sort"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+)
+
+// Labels on archived catalogues, used to find and evict them.
+const (
+	labelRelease = "migraine.gorangers.dev/release"
+	labelTag     = "migraine.gorangers.dev/tag"
+	labelHash    = "migraine.gorangers.dev/hash"
+)
+
+// defaultHistoryLimit is how many catalogues are kept per release.
+//
+// The archive of the currently applied catalogue is never evicted regardless
+// of this number, so the limit governs how far back a rollback can reach on
+// reviewed files before falling back to the copies recorded at apply time.
+const defaultHistoryLimit = 3
+
+// archiveCatalogue stores the migration catalogue of this run so a later
+// rollback can read the down migrations that only exist in it.
+//
+// Undoing a migration needs the file that introduced it, and that file lives
+// in a release later than the one being rolled back to — the artifact being
+// deployed cannot contain it. Keeping the catalogue is the same thing a
+// Deployment does by keeping old ReplicaSets: history is what lets a
+// declarative controller converge backwards.
+func (r *MigraineReleaseReconciler) archiveCatalogue(
+	ctx context.Context, release *migrav1alpha1.MigraineRelease, migrationTag, migrationsHash string,
+) error {
+	if migrationsHash == "" || historyLimit(release) == 0 {
+		return nil
+	}
+
+	src := release.Spec.Source.ConfigMapRef
+	if src == nil {
+		// Image mode carries its catalogue in the application image, which the
+		// operator does not unpack; nothing to archive here.
+		return nil
+	}
+
+	var payload corev1.ConfigMap
+	if err := r.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: src.Name}, &payload); err != nil {
+		return fmt.Errorf("read source ConfigMap %s: %w", src.Name, err)
+	}
+
+	data, ok := payload.Data[migrationsTarKey]
+	if !ok {
+		return nil
+	}
+
+	archive := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      HistoryConfigMapName(release.Name, migrationsHash),
+			Namespace: release.Namespace,
+			Labels: map[string]string{
+				labelRelease: release.Name,
+				labelTag:     migrationTag,
+				labelHash:    hashLabelValue(migrationsHash),
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1alpha1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
+		},
+		Data: map[string]string{migrationsTarKey: data},
+	}
+
+	// Archives are written once and keyed by content hash, so an existing one
+	// already holds the same bytes.
+	if err := r.Create(ctx, archive); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create catalogue archive: %w", err)
+	}
+
+	return r.evictOldCatalogues(ctx, release)
+}
+
+// evictOldCatalogues keeps the newest archives within the limit.
+//
+// The archive matching the applied catalogue is never evicted: after a
+// rollback it is one of the oldest objects, and dropping it would remove the
+// history for exactly the version now in the database.
+func (r *MigraineReleaseReconciler) evictOldCatalogues(
+	ctx context.Context, release *migrav1alpha1.MigraineRelease,
+) error {
+	limit := historyLimit(release)
+
+	var archives corev1.ConfigMapList
+	if err := r.List(ctx, &archives,
+		client.InNamespace(release.Namespace),
+		client.MatchingLabels{labelRelease: release.Name},
+	); err != nil {
+		return fmt.Errorf("list catalogue archives: %w", err)
+	}
+
+	keep := archives.Items
+	if len(keep) <= limit {
+		return nil
+	}
+
+	sort.Slice(keep, func(i, j int) bool {
+		return keep[j].CreationTimestamp.Before(&keep[i].CreationTimestamp)
+	})
+
+	protected := release.Status.MigrationsHash
+
+	var kept int
+
+	for i := range keep {
+		item := &keep[i]
+
+		if item.Labels[labelHash] == hashLabelValue(protected) {
+			continue
+		}
+
+		kept++
+		if kept <= limit {
+			continue
+		}
+
+		if err := r.Delete(ctx, item); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("evict catalogue archive %s: %w", item.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func historyLimit(release *migrav1alpha1.MigraineRelease) int {
+	if release.Spec.HistoryLimit == nil {
+		return defaultHistoryLimit
+	}
+
+	return int(*release.Spec.HistoryLimit)
+}
