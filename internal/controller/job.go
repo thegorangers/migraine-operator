@@ -55,6 +55,7 @@ const defaultJobTTL int32 = 86400
 const migrationsTarKey = "migrations.tar.b64"
 
 const (
+	historyRawMountPath  = "/raw-history"
 	historyVolumeName    = "migrations-history"
 	historyRawVolumeName = "migrations-history-raw"
 	historyMountPath     = "/work/history"
@@ -191,7 +192,9 @@ func buildMigrationJob(
 	volumeMounts := []corev1.VolumeMount{migrationsMount}
 
 	if historyHash != "" {
-		historyRawMount := corev1.VolumeMount{Name: historyRawVolumeName, MountPath: "/raw-history", ReadOnly: true}
+		historyRawMount := corev1.VolumeMount{
+			Name: historyRawVolumeName, MountPath: historyRawMountPath, ReadOnly: true,
+		}
 		historyMount := corev1.VolumeMount{Name: historyVolumeName, MountPath: historyMountPath}
 
 		volumes = append(volumes,
@@ -225,13 +228,9 @@ func buildMigrationJob(
 		// The archive may be absent, so extraction must not fail the pod:
 		// missing history is a fallback, not an error.
 		initContainers = append(initContainers, corev1.Container{
-			Name:  "untar-history",
-			Image: "busybox:1.37",
-			Command: []string{"sh", "-c",
-				"if [ -f /raw-history/migrations.tar.b64 ]; then " +
-					"base64 -d /raw-history/migrations.tar.b64 | tar -xf - -C " + historyMountPath +
-					" && chmod -R 755 " + historyMountPath + "; " +
-					"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"},
+			Name:         "untar-history",
+			Image:        "busybox:1.37",
+			Command:      []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
 			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
 		})
 
@@ -301,4 +300,25 @@ func buildMigraineArgs(migrationTag string) []string {
 		args = append(args, "--tag", migrationTag)
 	}
 	return args
+}
+
+// HistoryExtractScript is the shell that unpacks an archived catalogue into
+// the directory migraine searches for down migrations.
+//
+// It is exported so a test can run this exact string rather than a
+// paraphrase of it. The contract it implements spans two repositories — the
+// operator produces the directory, migraine reads it — and neither side's
+// tests could see the other. What slipped through that gap was mounting the
+// archive as the tar CI ships instead of its contents: the directory held one
+// .b64 file, migraine found no .down.sql, and the rollback fell back to the
+// copy recorded at apply time while still reporting success.
+//
+// A missing archive is not an error: no history is a documented fallback.
+func HistoryExtractScript(rawDir, destDir string) string {
+	archive := rawDir + "/" + migrationsTarKey
+
+	return "if [ -f " + archive + " ]; then " +
+		"base64 -d " + archive + " | tar -xf - -C " + destDir +
+		" && chmod -R 755 " + destDir + "; " +
+		"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"
 }
