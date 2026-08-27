@@ -1,0 +1,15 @@
+# Fixtures captured from a running cluster
+
+These are not invented shapes. They were taken from `a service`
+in `the development cluster` on 2026-08-27, because tests built on made-up values missed
+defects the cluster caught immediately — most plainly a content hash written
+as bare hex, when every hash the controller actually sees carries its
+algorithm (`sha256:…`) and a colon is legal in neither an object name nor a
+label value.
+
+- `migrations.tar.b64` — the payload CI puts under `migrations.tar.b64` in the
+  image ConfigMap: base64 of a tar of the whole `migrations/` directory,
+  version subdirectories and `changelog.yml` included.
+- `hash.txt` — a `migrationsHash` as `status` records it.
+
+Refresh them by copying from a live release rather than by editing.
