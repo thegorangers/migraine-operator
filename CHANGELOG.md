@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-08-28
+
+### Added
+
+- **The catalogue a release applies is kept, so a rollback can read it.**
+  Undoing a migration needs the file that introduced it, and that file arrived
+  in a release later than the one being rolled back to — the artifact being
+  deployed cannot contain it. Each reconcile archives the catalogue it can see
+  into a ConfigMap keyed by content hash and owned by the release, and mounts it
+  extracted at `/work/history` on every run. The operator cannot tell a rollback
+  from a forward apply — direction is decided by migraine from the state of the
+  database — so it supplies the data and lets migraine decide whether the data
+  is needed.
+
+- **`spec.historyLimit`**, defaulting to 3. The archive matching the applied
+  catalogue is never evicted: after a rollback it is among the oldest objects,
+  and dropping it would remove the history for the version now in the database.
+  `0` disables archiving.
+
+- **`status.archiveError`** says why the catalogue could not be archived, and is
+  empty when it could. Archiving is not a precondition for migrating, so a
+  failure is logged and the release proceeds — which is how a malformed archive
+  name once failed on every release for as long as nobody read the log.
+
+### Changed
+
+- **RBAC now includes `create` and `delete` on ConfigMaps.** This is a
+  ClusterRole, so the permission is cluster-wide; RBAC cannot narrow `create` to
+  a name pattern. A deliberate cost, not an oversight.
+
+### Fixed
+
+- **The migraine image is part of a migration Job's identity.** The Job name
+  decided whether the controller started a run or adopted the one already
+  there, and the image running the migration was not in it — so upgrading
+  migraine never retried a failed migration. Observed in the cluster: a release
+  sat in Failed across an image upgrade until the Job was deleted by hand.
+
+- **Content hashes are no longer truncated into archive names.** Two catalogues
+  whose hashes began alike collided into one archive and silently overwrote each
+  other — the exact failure keying by hash exists to prevent.
+
+- **The algorithm prefix is stripped before a hash becomes a name.** Hashes
+  arrive as `sha256:…`, and a colon is legal in neither an object name nor a
+  label value; every archive creation failed validation until this was fixed.
+
+- **Eviction keeps `historyLimit` archives, not one fewer**, and runs for
+  releases in `Failed` too, which otherwise kept their archives forever.
+
+
 ### Security
 
 - **Pinned the build toolchain to `go1.25.12`.** `go.mod` declared
