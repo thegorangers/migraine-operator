@@ -55,8 +55,9 @@ const defaultJobTTL int32 = 86400
 const migrationsTarKey = "migrations.tar.b64"
 
 const (
-	historyVolumeName = "migrations-history"
-	historyMountPath  = "/work/history"
+	historyVolumeName    = "migrations-history"
+	historyRawVolumeName = "migrations-history-raw"
+	historyMountPath     = "/work/history"
 )
 
 // HistoryConfigMapName is the archive holding the catalogue that produced the
@@ -190,20 +191,48 @@ func buildMigrationJob(
 	volumeMounts := []corev1.VolumeMount{migrationsMount}
 
 	if historyHash != "" {
-		volumes = append(volumes, corev1.Volume{
-			Name: historyVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: HistoryConfigMapName(release.Name, historyHash),
+		historyRawMount := corev1.VolumeMount{Name: historyRawVolumeName, MountPath: "/raw-history", ReadOnly: true}
+		historyMount := corev1.VolumeMount{Name: historyVolumeName, MountPath: historyMountPath}
+
+		volumes = append(volumes,
+			corev1.Volume{
+				Name: historyRawVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: HistoryConfigMapName(release.Name, historyHash),
+						},
+						// Optional matters: without it a missing archive leaves
+						// the pod in ContainerCreating indefinitely — a hang
+						// rather than a failure — and the archive is
+						// legitimately absent on a first deploy, with history
+						// disabled, or after eviction.
+						Optional: ptr.To(true),
 					},
-					// Optional matters: without it a missing archive leaves the
-					// pod in ContainerCreating indefinitely — a hang rather than
-					// a failure — and the archive is legitimately absent on a
-					// first deploy, with history disabled, or after eviction.
-					Optional: ptr.To(true),
 				},
 			},
+			corev1.Volume{
+				Name:         historyVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			},
+		)
+
+		// The archive holds the catalogue the way CI ships it: one
+		// base64-encoded tar. Mounted straight, the history directory would
+		// contain that single file and no .down.sql at all, and the rollback
+		// would silently fall back to the copy recorded at apply time.
+		//
+		// The archive may be absent, so extraction must not fail the pod:
+		// missing history is a fallback, not an error.
+		initContainers = append(initContainers, corev1.Container{
+			Name:  "untar-history",
+			Image: "busybox:1.37",
+			Command: []string{"sh", "-c",
+				"if [ -f /raw-history/migrations.tar.b64 ]; then " +
+					"base64 -d /raw-history/migrations.tar.b64 | tar -xf - -C " + historyMountPath +
+					" && chmod -R 755 " + historyMountPath + "; " +
+					"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"},
+			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
 		})
 
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
