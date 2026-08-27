@@ -118,13 +118,21 @@ func TestBuildMigrationJob_NoHistoryHashNoVolume(t *testing.T) {
 	require.Nil(t, historyVolume(t, job))
 }
 
-// The path is a convention, not a flag: an unknown flag would break every
-// deployment still running an older migraine image, while a directory an
-// older binary does not look at costs nothing.
-func TestBuildMigraineArgs_CarriesNoHistoryFlag(t *testing.T) {
-	args := buildMigraineArgs("v1.0.0")
+// The history path is a convention, not a flag. An unknown flag breaks every
+// deployment still running an older migraine image — the Job fails to start
+// and the deploy hangs waiting for migrations — while a directory an older
+// binary never looks at costs nothing.
+//
+// The arguments are asserted exactly rather than by the absence of a
+// substring: "no argument mentions history" is equally true of an empty slice
+// and of every other way of getting the command wrong.
+func TestBuildMigraineArgs_IsExactlyTheAgreedCommand(t *testing.T) {
+	require.Equal(t,
+		[]string{"apply", "--yes", "-d", "/work/migrations", "--tag", "v1.0.0"},
+		buildMigraineArgs("v1.0.0"))
 
-	for _, a := range args {
-		require.NotContains(t, a, "history", "the history path must not be passed on the command line")
-	}
+	// With no migration tag the flag is omitted rather than passed empty.
+	require.Equal(t,
+		[]string{"apply", "--yes", "-d", "/work/migrations"},
+		buildMigraineArgs(""))
 }
