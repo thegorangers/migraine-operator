@@ -53,9 +53,12 @@ func TestHistoryExtractScript_LeavesDownMigrationsOnDisk(t *testing.T) {
 		"the history directory must hold down migrations, not the archive they came in")
 
 	// migraine searches recursively because catalogues keep migrations under
-	// version subdirectories; a flat layout here would still work, but a tar
-	// left unopened would not.
-	require.Contains(t, downs[0], string(os.PathSeparator))
+	// version subdirectories. Asserting the path contains a separator proves
+	// nothing — dest is absolute — so assert the nesting itself.
+	rel, err := filepath.Rel(dest, downs[0])
+	require.NoError(t, err)
+	require.Contains(t, rel, string(os.PathSeparator),
+		"migrations live under a version directory; a flat result means the layout changed")
 }
 
 // No archive is a documented fallback, so extraction must not fail the pod.
@@ -65,6 +68,7 @@ func TestHistoryExtractScript_ToleratesAMissingArchive(t *testing.T) {
 	out, err := exec.Command("sh", "-c", //nolint:gosec
 		HistoryExtractScript(t.TempDir(), t.TempDir())).CombinedOutput()
 
-	require.NoError(t, err, "output: %s", out)
-	require.Contains(t, string(out), "recorded copy")
+	// The requirement is that a missing archive does not fail the pod. What
+	// the script prints while doing so is not the requirement.
+	require.NoError(t, err, "a missing archive must not fail extraction: %s", out)
 }

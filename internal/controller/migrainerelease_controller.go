@@ -134,8 +134,13 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// archive — and after this operator is first rolled out, every release is
 	// in exactly that state: applied, nothing to do, no Job, no archive. The
 	// first rollback, the case the archive exists for, would find nothing.
-	if err := r.archiveCatalogue(ctx, &release, migrationTag, migrationsHash); err != nil {
-		log.Error(err, "failed to archive migration catalogue", "hash", migrationsHash)
+	archiveErr := r.archiveCatalogue(ctx, &release, migrationTag, migrationsHash)
+	if archiveErr != nil {
+		log.Error(archiveErr, "failed to archive migration catalogue", "hash", migrationsHash)
+	}
+
+	if err := r.recordArchiveOutcome(ctx, &release, archiveErr); err != nil {
+		log.Error(err, "failed to record the archiving outcome")
 	}
 
 	// Resolve per-deploy nonce (e.g. "${CI_PIPELINE_ID}-${CI_JOB_ID}"). Empty when deployIdFrom
@@ -571,4 +576,27 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 	}
 
 	return requests
+}
+
+// recordArchiveOutcome puts the result of archiving on the release, so a
+// failure is visible on the object rather than only in the controller's log.
+func (r *MigraineReleaseReconciler) recordArchiveOutcome(
+	ctx context.Context, release *migrainev1alpha1.MigraineRelease, archiveErr error,
+) error {
+	msg := ""
+	if archiveErr != nil {
+		msg = archiveErr.Error()
+	}
+
+	if release.Status.ArchiveError == msg {
+		return nil
+	}
+
+	release.Status.ArchiveError = msg
+
+	if err := r.Status().Update(ctx, release); err != nil {
+		return fmt.Errorf("update archive status: %w", err)
+	}
+
+	return nil
 }
