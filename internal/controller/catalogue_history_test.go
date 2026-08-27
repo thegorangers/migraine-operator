@@ -2,10 +2,12 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,21 +46,18 @@ func realMigrationsHash(t *testing.T) string {
 }
 
 // namespaced gives each test its own namespace on the shared API server.
+//
+// The name is generated rather than derived from the test name: derived names
+// collide between tests sharing a suffix, and repeat across `-count=2`, which
+// turns a passing suite red for a reason that has nothing to do with the code.
 func namespaced(t *testing.T) string {
 	t.Helper()
 
-	name := strings.ToLower(strings.ReplaceAll(t.Name(), "_", "-"))
-	if len(name) > 40 {
-		name = name[len(name)-40:]
-	}
-
-	name = strings.Trim(name, "-")
-
 	//nolint:exhaustruct
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "t-"}}
 	require.NoError(t, k8sClient.Create(context.Background(), ns))
 
-	return name
+	return ns.Name
 }
 
 // releaseWithSource creates the release in the API server rather than handing
@@ -156,6 +155,11 @@ func TestArchiveCatalogue_SameTagDifferentCatalogues(t *testing.T) {
 // After a rollback the archive of the applied catalogue is among the oldest
 // objects. Evicting by age would delete the history for the very version now
 // in the database.
+//
+// The archives must be aged apart deliberately: CreationTimestamp has
+// one-second granularity, so four objects written in the same second sort
+// arbitrarily and the protected one survives by luck. An earlier version of
+// this test did exactly that and passed with the protection deleted outright.
 func TestEvictOldCatalogues_KeepsTheAppliedOne(t *testing.T) {
 	r, ns := newHistoryFixture(t)
 	ctx := context.Background()
@@ -167,12 +171,37 @@ func TestEvictOldCatalogues_KeepsTheAppliedOne(t *testing.T) {
 	require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", applied))
 	release.Status.MigrationsHash = applied
 
-	for _, h := range []string{"sha256:1111111111second", "sha256:2222222222third0", "sha256:3333333333fourth"} {
+	newer := []string{"sha256:1111111111second", "sha256:2222222222third0", "sha256:3333333333fourth"}
+	for i, h := range newer {
+		ageArchivesBy(t, ns, time.Duration(len(newer)-i)*time.Second)
 		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.2", h))
 	}
 
-	require.Contains(t, archiveNames(t, k8sClient, ns), HistoryConfigMapName("svc", applied),
-		"the applied catalogue must survive eviction")
+	names := archiveNames(t, k8sClient, ns)
+
+	require.Contains(t, names, HistoryConfigMapName("svc", applied),
+		"the applied catalogue must survive eviction even as the oldest object")
+	require.Len(t, names, int(limit)+1,
+		"the protected archive is kept in addition to the limit, not counted against it")
+}
+
+// ageArchivesBy backdates every archive already in the namespace, so the next
+// one written is unambiguously the newest. CreationTimestamp cannot be set on
+// create, so it is patched afterwards.
+func ageArchivesBy(t *testing.T, ns string, d time.Duration) {
+	t.Helper()
+
+	ctx := context.Background()
+
+	var list corev1.ConfigMapList
+	require.NoError(t, k8sClient.List(ctx, &list,
+		client.InNamespace(ns), client.MatchingLabels{labelRelease: "svc"}))
+
+	for i := range list.Items {
+		item := &list.Items[i]
+		item.CreationTimestamp = metav1.NewTime(item.CreationTimestamp.Add(-d))
+		require.NoError(t, k8sClient.Update(ctx, item))
+	}
 }
 
 // Archiving off means the copies recorded at apply time are all there is —
@@ -254,10 +283,90 @@ func TestHashLabelValue_IsAValidLabel(t *testing.T) {
 	require.LessOrEqual(t, len(v), 63)
 }
 
-// Two catalogues differing only after the prefix must still get distinct names.
-func TestHistoryConfigMapName_StaysDistinct(t *testing.T) {
-	a := HistoryConfigMapName("svc", "sha256:aaaaaaaaaaaaaaaaaa")
-	b := HistoryConfigMapName("svc", "sha256:bbbbbbbbbbbbbbbbbb")
+// Names are truncated, so the part that survives has to be the part that
+// differs. Fixtures differing in their first character never exercised that:
+// shortening the name to a single character kept every test green while two
+// catalogues would have collided into one archive, silently overwriting each
+// other — the exact failure keying by hash exists to prevent.
+func TestHistoryConfigMapName_DistinguishesHashesSharingAPrefix(t *testing.T) {
+	const shared = "sha256:aaaaaaaaaaaaaaaa"
 
-	require.NotEqual(t, a, b)
+	a := HistoryConfigMapName("svc", shared+"1111")
+	b := HistoryConfigMapName("svc", shared+"2222")
+
+	require.NotEqual(t, a, b,
+		"two catalogues must not share an archive because their hashes start alike")
+}
+
+// A failure to archive is swallowed by the reconcile loop — it is logged and
+// the release proceeds. That is deliberate: the archive is a convenience for a
+// later rollback, not a precondition for migrating. But it is also exactly how
+// the colon-in-the-name defect reached the cluster and failed on every release
+// for as long as nobody read the controller's log.
+//
+// So the outcome is recorded on the object a person looks at.
+func TestRecordArchiveOutcome_ShowsAndClearsTheFailure(t *testing.T) {
+	ns := namespaced(t)
+	ctx := context.Background()
+
+	release := releaseWithSource(t, ns, nil)
+	r := &MigraineReleaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: nil}
+
+	require.NoError(t, r.recordArchiveOutcome(ctx, release, errors.New("quota exceeded")))
+
+	var got migrav1alpha1.MigraineRelease
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
+	require.Contains(t, got.Status.ArchiveError, "quota exceeded",
+		"a person looking at the release must see that history is not being written")
+
+	// And it must clear, or a transient failure would look permanent forever.
+	require.NoError(t, r.recordArchiveOutcome(ctx, &got, nil))
+
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
+	require.Empty(t, got.Status.ArchiveError)
+}
+
+// Reconcile has to be the thing that records it, or the field is decoration.
+func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
+	ns := namespaced(t)
+	ctx := context.Background()
+
+	//nolint:exhaustruct
+	source := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: ns},
+		Data:       map[string]string{migrationsTarKey: realMigrationsPayload(t), "tag": "img-tag"},
+	}
+	require.NoError(t, k8sClient.Create(ctx, source))
+
+	//nolint:exhaustruct
+	release := &migrav1alpha1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
+		Spec: migrav1alpha1.MigraineReleaseSpec{
+			Tag:    "img-tag",
+			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+		},
+	}
+	require.NoError(t, k8sClient.Create(ctx, release))
+
+	release.Status = migrav1alpha1.MigraineReleaseStatus{ //nolint:exhaustruct
+		Phase:          migrav1alpha1.PhaseApplied,
+		CurrentTag:     "img-tag",
+		MigrationsHash: hashConfigMapData(source.Data),
+		ArchiveError:   "a stale failure from an earlier reconcile",
+	}
+	require.NoError(t, k8sClient.Status().Update(ctx, release))
+
+	r := &MigraineReleaseReconciler{
+		Client: k8sClient, Scheme: k8sClient.Scheme(), Recorder: events.NewFakeRecorder(10),
+	}
+
+	_, err := r.Reconcile(ctx, ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: "svc", Namespace: ns}})
+	require.NoError(t, err)
+
+	var got migrav1alpha1.MigraineRelease
+	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
+
+	require.Empty(t, got.Status.ArchiveError, "a successful archive must clear the previous failure")
+	require.NotEmpty(t, archiveNames(t, k8sClient, ns))
 }

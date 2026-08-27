@@ -128,7 +128,7 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 		}
 
 		kept++
-		if kept < limit {
+		if kept <= limit {
 			continue
 		}
 

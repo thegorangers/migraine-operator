@@ -68,7 +68,14 @@ const (
 // that is why the controller already tracks migrationsHash — and keying by tag
 // would let one silently overwrite another.
 func HistoryConfigMapName(releaseName, migrationsHash string) string {
-	return fmt.Sprintf("%s-migrations-%s", releaseName, shortHash(migrationsHash))
+	const maxNameLen = 253
+
+	name := fmt.Sprintf("%s-migrations-%s", releaseName, shortHash(migrationsHash))
+	if len(name) > maxNameLen {
+		name = name[:maxNameLen]
+	}
+
+	return name
 }
 
 // shortHash reduces a content hash to something a Kubernetes object name can
@@ -78,8 +85,6 @@ func HistoryConfigMapName(releaseName, migrationsHash string) string {
 // colon is legal in neither an object name nor a label value, so the prefix is
 // dropped rather than truncated into.
 func shortHash(h string) string {
-	const width = 12
-
 	if i := strings.LastIndex(h, ":"); i >= 0 {
 		h = h[i+1:]
 	}
@@ -95,10 +100,11 @@ func shortHash(h string) string {
 		}
 	}, h)
 
-	if len(h) > width {
-		h = h[:width]
-	}
-
+	// Not truncated. The hash is what keeps two catalogues from sharing an
+	// archive, and cutting it to a fixed width undoes that for any pair whose
+	// hashes begin alike — silently, which is the failure keying by hash
+	// exists to prevent. A sha256 digest plus a release name stays well inside
+	// the 253-character limit for an object name.
 	return h
 }
 

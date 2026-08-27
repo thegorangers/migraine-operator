@@ -211,6 +211,15 @@ spec:
           status:
             description: status defines the observed state of MigraineRelease.
             properties:
+              archiveError:
+                description: |-
+                  archiveError says why the migration catalogue could not be archived, and
+                  is empty when it could. Archiving is not a precondition for migrating —
+                  a failure here is logged and the release proceeds — which is how a
+                  malformed archive name once failed on every release for days while every
+                  release stayed green. A person looking at the object should be able to
+                  see that the history a future rollback depends on is not being written.
+                type: string
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.
@@ -513,6 +522,15 @@ spec:
           status:
             description: status defines the observed state of MigraineRelease.
             properties:
+              archiveError:
+                description: |-
+                  archiveError says why the migration catalogue could not be archived, and
+                  is empty when it could. Archiving is not a precondition for migrating —
+                  a failure here is logged and the release proceeds — which is how a
+                  malformed archive name once failed on every release for days while every
+                  release stayed green. A person looking at the object should be able to
+                  see that the history a future rollback depends on is not being written.
+                type: string
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.

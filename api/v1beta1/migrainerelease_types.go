@@ -184,6 +184,15 @@ type MigraineReleaseStatus struct {
 	MigrationsHash string `json:"migrationsHash,omitempty"`
 	// currentMigrationTag is the migration changelog tag from the last successful run.
 	CurrentMigrationTag string `json:"currentMigrationTag,omitempty"`
+
+	// archiveError says why the migration catalogue could not be archived, and
+	// is empty when it could. Archiving is not a precondition for migrating —
+	// a failure here is logged and the release proceeds — which is how a
+	// malformed archive name once failed on every release for days while every
+	// release stayed green. A person looking at the object should be able to
+	// see that the history a future rollback depends on is not being written.
+	// +optional
+	ArchiveError string `json:"archiveError,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -225,5 +234,5 @@ type MigraineReleaseList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&MigraineRelease{}, &MigraineReleaseList{})
+	objectTypes = append(objectTypes, &MigraineRelease{}, &MigraineReleaseList{})
 }
