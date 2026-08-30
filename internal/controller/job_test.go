@@ -206,8 +206,8 @@ func TestMigrationJobName_DifferentDeployIdProducesDifferentName(t *testing.T) {
 	// Rollback scenario: (tag, migrationTag, migrationsHash) identical to a previously-completed
 	// Job, but deployId differs (GitLab retry assigns new CI_JOB_ID). Must produce a different name
 	// so the operator creates a fresh Job instead of adopting the stale completed one.
-	baseline := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741", "img")
-	retry := migrationJobName("a service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859", "img")
+	baseline := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741", "img")
+	retry := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859", "img")
 	assert.NotEqual(t, baseline, retry, "different deployId must produce different job name")
 }
 

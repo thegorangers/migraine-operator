@@ -269,7 +269,7 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 // name nor a label value, and the fake client this test used to run against
 // never said so.
 func TestHistoryConfigMapName_HandlesAlgorithmPrefixedHashes(t *testing.T) {
-	name := HistoryConfigMapName("a service", "sha256:ebe2620df364a5d13")
+	name := HistoryConfigMapName("payments-service", "sha256:ebe2620df364a5d13")
 
 	require.NotContains(t, name, ":", "an object name cannot contain a colon")
 	require.Regexp(t, `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`, name)
