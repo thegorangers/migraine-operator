@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.5.1] - 2026-08-30
+
+### Changed
+
+- Internal planning documents (`docs/plans/`) were removed from the repository
+  and from its history: they described the fleet this operator was built for,
+  which does not belong in a public repository. They are now ignored so they
+  cannot return. Three files that had to survive — the fixture README, the
+  troubleshooting table, and the release checklist — were reworded to describe
+  what they mean rather than naming internal systems.
+
+  This release exists because that rewrite changed every commit SHA. The
+  artifacts published for v1.5.0 refer to commits that no longer exist, so
+  their provenance cannot be checked against this repository; v1.5.1 is
+  identical in behaviour and is signed against history that does.
+
 ## [v1.5.0] - 2026-08-28
 
 ### Added
