@@ -123,11 +123,11 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
-	n1 := migrationJobName("a service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
-	n2 := migrationJobName("a service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
+	n1 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
+	n2 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
 	assert.Equal(t, n1, n2, "same inputs must yield same name")
 
-	n3 := migrationJobName("a service", "abc123", "v0.0.3", "sha256:deadbeef", "", "img")
+	n3 := migrationJobName("payments-service", "abc123", "v0.0.3", "sha256:deadbeef", "", "img")
 	assert.NotEqual(t, n1, n3, "different migrationTag must change name")
 
 	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "", "img")

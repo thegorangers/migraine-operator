@@ -33,8 +33,8 @@ func helmEncode(t *testing.T, payload map[string]any) []byte {
 func TestDecodeEncodeRoundTrip(t *testing.T) {
 	manifest := "apiVersion: migraine.thegorangers.com/v1alpha1\nkind: MigraineRelease\n"
 	raw := helmEncode(t, map[string]any{
-		"name":      "a service",
-		"namespace": "a service",
+		"name":      "payments-service",
+		"namespace": "payments-service",
 		"version":   42,
 		"manifest":  manifest,
 	})
