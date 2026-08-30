@@ -32,3 +32,13 @@ go.work
 CLAUDE.md
 .claude/
 .worktrees/
+
+# Internal planning documents: designs, specs, and implementation plans.
+#
+# They describe the fleet this operator was built for — service names,
+# cluster names, paths in a private repository — which has no place in a
+# public repository. They were removed from history on 2026-08-30 and are
+# kept locally so that agents and people working here retain the project's
+# reasoning.
+docs/plans/
+docs/superpowers/

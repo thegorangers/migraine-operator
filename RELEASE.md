@@ -68,7 +68,7 @@ The conversion + validating + defaulting webhooks **fail closed** by k8s spec. F
 - The pod's RBAC up-to-date with the embedded cert manager's needs (`secrets`, `mutatingwebhookconfigurations`, `validatingwebhookconfigurations`, `customresourcedefinitions` — all in `config/rbac/role.yaml`).
 - An empty `webhook-server-cert` Secret in the bundle (operator populates on startup).
 
-The release pipeline does **not** validate cluster-side webhook readiness. Verify manually against the example dev cluster before tagging a release that touches webhook code:
+The release pipeline does **not** validate cluster-side webhook readiness. Verify manually against a development cluster before tagging a release that touches webhook code:
 
 1. Apply the new kustomize bundle to a fresh kind cluster (no cert-manager needed).
 2. Confirm `webhook-server-cert` Secret is populated within 30s of the pod becoming Ready and the CRD's `spec.conversion.webhook.clientConfig.caBundle` field is non-empty.
@@ -94,4 +94,4 @@ git tag -a v1.0.0-rc1 -m "v1.0.0-rc1"
 git push origin v1.0.0-rc1
 ```
 
-Run the example dev smoke against the rc image. If clean — tag `v1.0.0`. If not — patch, cut `rc2`, repeat.
+Run the smoke test against the rc image in a development cluster. If clean — tag `v1.0.0`. If not — patch, cut `rc2`, repeat.

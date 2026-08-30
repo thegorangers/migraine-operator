@@ -1,8 +1,8 @@
 # Fixtures captured from a running cluster
 
-These are not invented shapes. They were taken from `a service`
-in `the development cluster` on 2026-08-27, because tests built on made-up values missed
-defects the cluster caught immediately — most plainly a content hash written
+These are not invented shapes. They were captured from a real release running
+in a real cluster, because tests built on made-up values missed defects the
+cluster caught immediately — most plainly a content hash written
 as bare hex, when every hash the controller actually sees carries its
 algorithm (`sha256:…`) and a colon is legal in neither an object name nor a
 label value.

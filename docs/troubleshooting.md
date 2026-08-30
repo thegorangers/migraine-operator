@@ -12,7 +12,7 @@ remediations:
 | `MigrationRunning` | Job in flight (default in-progress reason) | Wait. Sustained >15 min for a small migration → check Pod logs. |
 | `ConfigMapNotFound` | Referenced source ConfigMap doesn't exist | Verify the source ConfigMap was created by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. |
 | `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` key is empty or missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
-| `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — if missing, run `make onboard-service SVC=<svc>` in the infrastructure repository (provisions the per-namespace pull-secret). |
+| `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — the image is pulled with a per-namespace pull secret, so it has to exist in every namespace a release runs in, and be named in `spec.imagePullSecrets`. |
 | `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. |
 | `MigrationTimeout` *(v0.10.0+)* | Job past `spec.activeDeadlineSeconds` | Bump the deadline in HelmRelease values, or chunk the migration. Investigate why the SQL took longer than expected. |
 | `MigrationFailed` | Job exited non-zero (migraine error, OOMKilled, etc.) | `kubectl logs job/<release>-migrate-<hash>` — read migraine's own error output. Also check `migraine_revisions` table for partial-apply state. |
