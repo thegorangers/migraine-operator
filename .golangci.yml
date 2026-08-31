@@ -45,6 +45,13 @@ linters:
           - dupl
           - lll
         path: internal/*
+      # Repeated literals in a table-driven test are the data under test. A
+      # constant named testReleaseName reads worse at the call site than
+      # "test-migrations" does, and the indirection buys nothing: the value is
+      # used once per case and agrees with nothing outside the table.
+      - linters:
+          - goconst
+        path: _test\.go
     paths:
       - third_party$
       - builtin$

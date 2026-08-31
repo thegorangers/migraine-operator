@@ -11,11 +11,14 @@ import (
 	hs "github.com/thegorangers/migraine-operator/internal/helmstorage"
 )
 
+// fixAPIVersionName is the subcommand users type.
+const fixAPIVersionName = "fix-apiversion"
+
 func newFixAPIVersionCmd() *cobra.Command {
 	var from, to, release, namespace, labelSelector string
 	var allNamespaces, dryRun bool
 	c := &cobra.Command{
-		Use:   "fix-apiversion",
+		Use:   fixAPIVersionName,
 		Short: "Rewrite apiVersion: OLD/ → NEW/ in Helm release manifests (CRD group rename recovery)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if from == "" || to == "" {

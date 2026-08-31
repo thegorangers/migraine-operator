@@ -124,6 +124,20 @@ const (
 	historyVolumeName    = "migrations-history"
 	historyRawVolumeName = "migrations-history-raw"
 	historyMountPath     = "/work/history"
+	// migrationsMountPath is where the catalogue is assembled and where
+	// migraine is pointed with -d. It appears in the volume mount, in both
+	// initContainer commands, and in the CLI args; they have to agree.
+	migrationsMountPath = "/work/migrations"
+	// defaultSourcePath is where an image-source catalogue lives inside the
+	// application image when spec.source.path is not set.
+	defaultSourcePath = "/migrations"
+	// yesFlag skips migraine's interactive confirmation: a Job has no one to
+	// answer it.
+	yesFlag = "--yes"
+	// applyCommand is the migraine subcommand a migration Job runs.
+	applyCommand = "apply"
+	// migrationsVolumeName names the volume the catalogue is assembled in.
+	migrationsVolumeName = "migrations"
 )
 
 // HistoryConfigMapName is the archive holding the catalogue that produced the
@@ -201,7 +215,7 @@ func buildMigrationJob(
 
 	var initContainers []corev1.Container
 	var volumes []corev1.Volume
-	migrationsMount := corev1.VolumeMount{Name: "migrations", MountPath: "/work/migrations"}
+	migrationsMount := corev1.VolumeMount{Name: migrationsVolumeName, MountPath: migrationsMountPath}
 
 	if release.Spec.Source.ConfigMapRef != nil {
 		// ConfigMap mode: CI stores a base64-encoded tar of the migrations directory
@@ -218,7 +232,7 @@ func buildMigrationJob(
 				},
 			},
 			{
-				Name: "migrations",
+				Name: migrationsVolumeName,
 				VolumeSource: corev1.VolumeSource{
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},
@@ -228,7 +242,8 @@ func buildMigrationJob(
 			Name:      "untar-migrations",
 			Resources: defaultInitResources(),
 			Image:     "busybox:1.37",
-			Command:   []string{"sh", "-c", "base64 -d /raw/migrations.tar.b64 | tar -xf - -C /work/migrations && chmod -R 777 /work/migrations"},
+			Command: []string{"sh", "-c", "base64 -d /raw/" + migrationsTarKey + " | tar -xf - -C " + migrationsMountPath +
+				" && chmod -R 777 " + migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
@@ -238,7 +253,7 @@ func buildMigrationJob(
 		// Image mode: initContainer copies migrations from app image.
 		sourcePath := release.Spec.Source.Path
 		if sourcePath == "" {
-			sourcePath = "/migrations"
+			sourcePath = defaultSourcePath
 		}
 		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
 
@@ -246,11 +261,11 @@ func buildMigrationJob(
 			Name:         "copy-migrations",
 			Resources:    defaultInitResources(),
 			Image:        appImage,
-			Command:      []string{"cp", "-r", sourcePath, "/work/migrations"},
+			Command:      []string{"cp", "-r", sourcePath, migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{migrationsMount},
 		}}
 		volumes = []corev1.Volume{{
-			Name: "migrations",
+			Name: migrationsVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
@@ -326,7 +341,7 @@ func buildMigrationJob(
 			Name:      jobName,
 			Namespace: release.Namespace,
 			Labels: map[string]string{
-				"migraine.gorangers.dev/release": release.Name,
+				labelRelease: release.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1alpha1.GroupVersion.String(),
@@ -374,7 +389,7 @@ func buildMigrationJob(
 }
 
 func buildMigraineArgs(migrationTag string) []string {
-	args := []string{"apply", "--yes", "-d", "/work/migrations"}
+	args := []string{applyCommand, yesFlag, "-d", migrationsMountPath}
 	if migrationTag != "" {
 		args = append(args, "--tag", migrationTag)
 	}

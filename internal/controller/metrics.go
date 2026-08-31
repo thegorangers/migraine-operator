@@ -20,7 +20,7 @@ var recoveryCounter = prometheus.NewCounterVec(
 		Name: "migraine_release_recovery_total",
 		Help: "Total times the controller re-created a missing/replaced migration Job",
 	},
-	[]string{"namespace", "name"},
+	[]string{labelNamespace, labelName},
 )
 
 // Labels are (namespace, name): one series per MigraineRelease. Series keyed
@@ -36,7 +36,7 @@ var (
 			Name: "migraine_release_phase",
 			Help: "Current phase of a MigraineRelease (1 for the active phase, 0 otherwise)",
 		},
-		[]string{"namespace", "name", "phase"},
+		[]string{labelNamespace, labelName, "phase"},
 	)
 
 	// runningSecondsGauge is how long the in-flight migration has been going.
@@ -48,7 +48,7 @@ var (
 			Name: "migraine_release_migration_running_seconds",
 			Help: "Seconds the current migration Job has been running (0 when none is running)",
 		},
-		[]string{"namespace", "name"},
+		[]string{labelNamespace, labelName},
 	)
 
 	// migrationTotal counts migrations that reached a terminal state, split by
@@ -58,7 +58,7 @@ var (
 			Name: "migraine_release_migration_total",
 			Help: "Migrations that reached a terminal state, by result",
 		},
-		[]string{"namespace", "name", "result"},
+		[]string{labelNamespace, labelName, "result"},
 	)
 
 	// migrationDuration records how long finished migrations took. Buckets
@@ -70,8 +70,15 @@ var (
 			Help:    "Duration of migrations that reached a terminal state",
 			Buckets: []float64{1, 5, 15, 30, 60, 300, 900, 1800, 3600},
 		},
-		[]string{"namespace", "name", "result"},
+		[]string{labelNamespace, labelName, "result"},
 	)
+)
+
+// Label names shared by every metric here, so a rename cannot drift between
+// the declaration and the delete-on-removal call.
+const (
+	labelNamespace = "namespace"
+	labelName      = "name"
 )
 
 const (
@@ -139,7 +146,7 @@ func recordMigrationFinished(namespace, name, result string, job *batchv1.Job) {
 // forgetRelease drops every series for a release that is going away. Called
 // from the deletion path, which the finalizer guarantees we reach.
 func forgetRelease(namespace, name string) {
-	labels := prometheus.Labels{"namespace": namespace, "name": name}
+	labels := prometheus.Labels{labelNamespace: namespace, labelName: name}
 	phaseGauge.DeletePartialMatch(labels)
 	runningSecondsGauge.DeletePartialMatch(labels)
 	migrationTotal.DeletePartialMatch(labels)

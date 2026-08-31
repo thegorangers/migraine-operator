@@ -2,9 +2,12 @@ package helmstoragecmd
 
 import "github.com/spf13/cobra"
 
+// commandName is the subcommand users type.
+const commandName = "helm-storage"
+
 func New() *cobra.Command {
 	c := &cobra.Command{
-		Use:   "helm-storage",
+		Use:   commandName,
 		Short: "Inspect and patch Helm v3 release storage Secrets",
 		Long: `Helm stores each release's last-applied manifest in a Secret of name
 sh.helm.release.v1.<release>.v<rev>. After a CRD API-group rename the stored

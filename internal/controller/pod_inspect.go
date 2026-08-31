@@ -28,7 +28,7 @@ func podImagePullStuck(pods []corev1.Pod) bool {
 				continue
 			}
 			switch w.Reason {
-			case "ImagePullBackOff", "ErrImagePull", "RegistryUnavailable":
+			case reasonImagePullBackOff, "ErrImagePull", "RegistryUnavailable":
 				return true
 			}
 		}
@@ -65,6 +65,9 @@ func podSchedulingStalled(pods []corev1.Pod, threshold time.Duration) bool {
 // running over deadline — Kubernetes will mark it Failed soon, but we
 // want the more-specific reason now). When activeDeadlineSeconds is
 // unset, returns false unconditionally.
+// reasonImagePullBackOff is the kubelet reason for a pod that cannot pull.
+const reasonImagePullBackOff = "ImagePullBackOff"
+
 func jobPastDeadline(job *batchv1.Job) bool {
 	if job == nil || job.Spec.ActiveDeadlineSeconds == nil {
 		return false

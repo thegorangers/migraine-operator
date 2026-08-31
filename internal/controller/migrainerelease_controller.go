@@ -553,7 +553,7 @@ func (r *MigraineReleaseReconciler) updateStatus(
 
 func isJobComplete(job *batchv1.Job) bool {
 	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobComplete && c.Status == "True" {
+		if c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue {
 			return true
 		}
 	}
@@ -563,7 +563,7 @@ func isJobComplete(job *batchv1.Job) bool {
 
 func isJobFailed(job *batchv1.Job) bool {
 	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobFailed && c.Status == "True" {
+		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
 			return true
 		}
 	}

@@ -43,7 +43,9 @@ func TestBuildMigrationJob_NoDeadlineByDefault(t *testing.T) {
 }
 
 func TestJobRunningLong(t *testing.T) {
-	const threshold = 30 * time.Minute
+	// Deliberately not runningLongThreshold: the parameter exists so callers
+	// can choose, and a test that reuses the production value never checks that.
+	const threshold = 10 * time.Minute
 
 	newJob := func(started time.Duration, conds ...batchv1.JobCondition) *batchv1.Job {
 		start := metav1.NewTime(time.Now().Add(-started))
@@ -58,7 +60,7 @@ func TestJobRunningLong(t *testing.T) {
 	})
 
 	t.Run("over threshold", func(t *testing.T) {
-		assert.True(t, jobRunningLong(newJob(45*time.Minute), threshold))
+		assert.True(t, jobRunningLong(newJob(20*time.Minute), threshold))
 	})
 
 	t.Run("not started", func(t *testing.T) {
@@ -67,11 +69,11 @@ func TestJobRunningLong(t *testing.T) {
 
 	t.Run("finished jobs are not running long", func(t *testing.T) {
 		done := batchv1.JobCondition{Type: batchv1.JobComplete, Status: "True"}
-		assert.False(t, jobRunningLong(newJob(45*time.Minute, done), threshold),
-			"a Job that took an hour and succeeded is history, not an incident")
+		assert.False(t, jobRunningLong(newJob(20*time.Minute, done), threshold),
+			"a Job that ran long and succeeded is history, not an incident")
 
 		failed := batchv1.JobCondition{Type: batchv1.JobFailed, Status: "True"}
-		assert.False(t, jobRunningLong(newJob(45*time.Minute, failed), threshold))
+		assert.False(t, jobRunningLong(newJob(20*time.Minute, failed), threshold))
 	})
 
 	t.Run("nil job", func(t *testing.T) {
