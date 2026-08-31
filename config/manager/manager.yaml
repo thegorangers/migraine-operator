@@ -99,15 +99,26 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
-        # TODO(user): Configure the resources accordingly based on the project requirements.
-        # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+        # Measured, not scaffolded. Method and numbers are in
+        # docs/capacity.md; re-run it when the reconciler's watches change.
+        #
+        # Resident memory is dominated by the informer caches, and grows with
+        # the number of MigraineReleases and the Jobs and Pods they own:
+        # ~22Mi with none, ~38Mi at 250, and past 128Mi at 500 — still climbing
+        # when the measurement ended. A mass delete adds about 40% on top of
+        # steady state. 512Mi is roughly 4x the 500-release figure, which is
+        # the headroom an OOMKill mid-reconcile is worth.
+        #
+        # No CPU limit, deliberately. A burst creating 500 releases averaged
+        # 181m, so the old 500m limit throttles exactly when the conversion and
+        # validating webhooks are busiest — and a throttled admission webhook
+        # is a failed read or write of a MigraineRelease, not merely a slow one.
         resources:
           limits:
-            cpu: 500m
-            memory: 128Mi
+            memory: 512Mi
           requests:
-            cpu: 10m
-            memory: 64Mi
+            cpu: 50m
+            memory: 128Mi
         volumeMounts: []
       volumes: []
       serviceAccountName: controller-manager

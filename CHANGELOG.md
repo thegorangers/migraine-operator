@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **The manager's resource numbers are measured rather than scaffolded.** They
+  were kubebuilder's defaults, `TODO(user)` comment included: requests
+  10m/64Mi, limits 500m/128Mi.
+
+  Resident memory is dominated by the informer caches and grows with the number
+  of MigraineReleases and the Jobs and Pods they own — about 22Mi with none,
+  38Mi at 250, and past 128Mi at 500, still climbing when the run ended. A mass
+  delete adds roughly 40% on top of steady state. The memory limit moves to
+  512Mi, about four times the 500-release figure, because an OOMKill here stops
+  reconciling every release in the cluster.
+
+  The CPU limit is removed rather than raised. A burst creating 500 releases
+  averaged 181m against the old 500m ceiling, and the manager serves the
+  conversion and validating webhooks — throttling those does not slow a
+  reconcile, it fails an admission request. Requests become 50m/128Mi.
+
+  Method, numbers and reproduction steps are in `docs/capacity.md`, so the
+  figures can be re-derived when the reconciler's watches change.
+
 ### Added
 
 - **Migrations are now observable, and the operator ships its own alerts.** The
