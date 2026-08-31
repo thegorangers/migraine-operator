@@ -17,6 +17,7 @@ limitations under the License.
 package v1beta1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -36,14 +37,16 @@ const (
 )
 
 const (
-	ReasonMigrationsApplied = "MigrationsApplied"
-	ReasonMigrationRunning  = "MigrationRunning"
-	ReasonMigrationFailed   = "MigrationFailed"
-	ReasonPending           = "Pending"
-	ReasonConfigMapNotFound = "ConfigMapNotFound"
-	ReasonImagePullError    = "ImagePullError"
-	ReasonSchedulingStalled = "SchedulingStalled"
-	ReasonMigrationTimeout  = "MigrationTimeout"
+	ReasonMigrationsApplied    = "MigrationsApplied"
+	ReasonMigrationRunning     = "MigrationRunning"
+	ReasonMigrationFailed      = "MigrationFailed"
+	ReasonPending              = "Pending"
+	ReasonConfigMapNotFound    = "ConfigMapNotFound"
+	ReasonImagePullError       = "ImagePullError"
+	ReasonSchedulingStalled    = "SchedulingStalled"
+	ReasonMigrationTimeout     = "MigrationTimeout"
+	ReasonDeletionPending      = "DeletionPending"
+	ReasonMigrationRunningLong = "MigrationRunningLong"
 )
 
 // SourceSpec defines where to find migration files.
@@ -156,6 +159,39 @@ type MigraineReleaseSpec struct {
 	// +kubebuilder:default=86400
 	// +kubebuilder:validation:Minimum=0
 	JobTTLSecondsAfterFinished *int32 `json:"jobTTLSecondsAfterFinished,omitempty"`
+
+	// jobResources sets the resource requirements of the migration container.
+	// Unset containers request nothing, which puts the pod in QoS class
+	// BestEffort — first to be evicted under node pressure, and rejected
+	// outright by a namespace whose ResourceQuota mandates requests. Either
+	// outcome interrupts a migration.
+	//
+	// The default is requests only, no limits: requests buy the scheduling
+	// protection, while a memory limit can only ever OOMKill a migration
+	// partway through. Set limits here when a ResourceQuota requires them, or
+	// when the migration's appetite is known.
+	//
+	// Applies to the migration container. The init containers that unpack
+	// migrations keep their own small footprint.
+	// +optional
+	JobResources *corev1.ResourceRequirements `json:"jobResources,omitempty"`
+
+	// jobActiveDeadlineSeconds bounds how long a migration may run before
+	// Kubernetes terminates it, written to the Job's
+	// spec.activeDeadlineSeconds.
+	//
+	// Unset by default and deliberately so: terminating a migration partway
+	// through leaves the database wherever the interrupted transaction
+	// stopped, so a deadline that is merely too short causes the damage it was
+	// meant to prevent. Set it only for a migration whose duration you know.
+	//
+	// A migration running unusually long is reported regardless of this field
+	// (Ready=False, reason MigrationRunningLong), which is the safe half of
+	// the same protection: it makes a wedged migration visible without killing
+	// anything.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	JobActiveDeadlineSeconds *int64 `json:"jobActiveDeadlineSeconds,omitempty"`
 }
 
 // MigraineReleaseStatus defines the observed state of MigraineRelease.

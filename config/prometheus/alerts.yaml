@@ -1,0 +1,109 @@
+# Alert rules for MigraineRelease.
+#
+# These are shipped with the operator rather than left to each installation to
+# write. A rule nobody writes is a rule nobody has, and the failures below are
+# the ones that cost a database.
+#
+# Requires the Prometheus Operator (kind PrometheusRule) and the ServiceMonitor
+# in monitor.yaml. Adjust `for:` durations to your deployment cadence — the
+# defaults assume a migration is expected to finish in minutes, not hours.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: migraine-operator
+    app.kubernetes.io/managed-by: kustomize
+    role: alert-rules
+  name: migraine-operator-rules
+  namespace: system
+spec:
+  groups:
+    - name: migraine-release
+      rules:
+        # A migration still running long after it should have finished is the
+        # signal this whole ruleset exists for: it usually means a blocked
+        # transaction, and the database is holding locks the whole time.
+        - alert: MigraineMigrationStuck
+          expr: migraine_release_migration_running_seconds > 1800
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: >-
+              Migration for {{ $labels.namespace }}/{{ $labels.name }} has been
+              running for over 30 minutes
+            description: >-
+              The migration Job has not finished. Check the pod logs, then look
+              for a blocking transaction in pg_stat_activity and pg_locks.
+              Nothing has been terminated — the migration is still running.
+            runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#a-migration-that-will-not-finish
+
+        # A failed migration may have applied part of its catalogue, so this
+        # needs a person regardless of whether a retry is coming.
+        - alert: MigraineMigrationFailed
+          expr: migraine_release_phase{phase="Failed"} == 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: >-
+              Migration for {{ $labels.namespace }}/{{ $labels.name }} failed
+            description: >-
+              The migration Job exited non-zero. Read migraine's own error
+              output in the Job logs, then check the migraine_revisions table
+              for partial-apply state before retrying.
+            runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#recovering-from-failed-state-v0100-automatic
+
+        # Pending well past the point where a Job should have been created
+        # means the release never got moving — a missing ConfigMap, an empty
+        # tag, an unschedulable pod.
+        - alert: MigraineReleaseStuckPending
+          expr: migraine_release_phase{phase="Pending"} == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              MigraineRelease {{ $labels.namespace }}/{{ $labels.name }} has
+              been Pending for 15 minutes
+            description: >-
+              No migration Job is running and the release has not reached
+              Applied. Read the Ready condition's reason —
+              `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
+            runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md
+
+        # Repeated recovery means Jobs keep disappearing underneath the
+        # operator. Each individual recovery is by design; a stream of them is
+        # something else — eviction pressure, a TTL set too low, or a third
+        # party deleting Jobs.
+        - alert: MigraineJobRecoveryChurn
+          expr: increase(migraine_release_recovery_total[1h]) > 3
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              Operator re-created the migration Job for
+              {{ $labels.namespace }}/{{ $labels.name }} repeatedly
+            description: >-
+              More than three recoveries in an hour. The recorded Job keeps
+              vanishing or being replaced — check for evictions, a low
+              jobTTLSecondsAfterFinished, or something else deleting Jobs.
+            runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#reading-the-recovery-counter
+
+    - name: migraine-operator
+      rules:
+        # Without the controller nothing reconciles, and a release stuck
+        # mid-migration stays stuck silently.
+        - alert: MigraineOperatorDown
+          expr: |
+            absent(up{job="migraine-operator-controller-manager-metrics-service"} == 1)
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: The migraine-operator controller manager is not being scraped
+            description: >-
+              No healthy metrics target. Either the operator is down or the
+              ServiceMonitor no longer matches it. While it is down, no
+              MigraineRelease is reconciled.

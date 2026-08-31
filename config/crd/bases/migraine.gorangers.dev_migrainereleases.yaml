@@ -115,6 +115,96 @@ spec:
                 items:
                   type: string
                 type: array
+              jobActiveDeadlineSeconds:
+                description: |-
+                  jobActiveDeadlineSeconds bounds how long a migration may run before
+                  Kubernetes terminates it, written to the Job's
+                  spec.activeDeadlineSeconds.
+
+                  Unset by default and deliberately so: terminating a migration partway
+                  through leaves the database wherever the interrupted transaction
+                  stopped, so a deadline that is merely too short causes the damage it was
+                  meant to prevent. Set it only for a migration whose duration you know.
+
+                  A migration running unusually long is reported regardless of this field
+                  (Ready=False, reason MigrationRunningLong), which is the safe half of
+                  the same protection: it makes a wedged migration visible without killing
+                  anything.
+                format: int64
+                minimum: 1
+                type: integer
+              jobResources:
+                description: |-
+                  jobResources sets the resource requirements of the migration container.
+                  Unset containers request nothing, which puts the pod in QoS class
+                  BestEffort — first to be evicted under node pressure, and rejected
+                  outright by a namespace whose ResourceQuota mandates requests. Either
+                  outcome interrupts a migration.
+
+                  The default is requests only, no limits: requests buy the scheduling
+                  protection, while a memory limit can only ever OOMKill a migration
+                  partway through. Set limits here when a ResourceQuota requires them, or
+                  when the migration's appetite is known.
+
+                  Applies to the migration container. The init containers that unpack
+                  migrations keep their own small footprint.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
               jobTTLSecondsAfterFinished:
                 default: 86400
                 description: |-
@@ -426,6 +516,96 @@ spec:
                 items:
                   type: string
                 type: array
+              jobActiveDeadlineSeconds:
+                description: |-
+                  jobActiveDeadlineSeconds bounds how long a migration may run before
+                  Kubernetes terminates it, written to the Job's
+                  spec.activeDeadlineSeconds.
+
+                  Unset by default and deliberately so: terminating a migration partway
+                  through leaves the database wherever the interrupted transaction
+                  stopped, so a deadline that is merely too short causes the damage it was
+                  meant to prevent. Set it only for a migration whose duration you know.
+
+                  A migration running unusually long is reported regardless of this field
+                  (Ready=False, reason MigrationRunningLong), which is the safe half of
+                  the same protection: it makes a wedged migration visible without killing
+                  anything.
+                format: int64
+                minimum: 1
+                type: integer
+              jobResources:
+                description: |-
+                  jobResources sets the resource requirements of the migration container.
+                  Unset containers request nothing, which puts the pod in QoS class
+                  BestEffort — first to be evicted under node pressure, and rejected
+                  outright by a namespace whose ResourceQuota mandates requests. Either
+                  outcome interrupts a migration.
+
+                  The default is requests only, no limits: requests buy the scheduling
+                  protection, while a memory limit can only ever OOMKill a migration
+                  partway through. Set limits here when a ResourceQuota requires them, or
+                  when the migration's appetite is known.
+
+                  Applies to the migration container. The init containers that unpack
+                  migrations keep their own small footprint.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
               jobTTLSecondsAfterFinished:
                 default: 86400
                 description: |-
