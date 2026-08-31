@@ -13,9 +13,88 @@ remediations:
 | `ConfigMapNotFound` | Referenced source ConfigMap doesn't exist | Verify the source ConfigMap was created by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. |
 | `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` key is empty or missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
 | `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — the image is pulled with a per-namespace pull secret, so it has to exist in every namespace a release runs in, and be named in `spec.imagePullSecrets`. |
-| `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. |
-| `MigrationTimeout` *(v0.10.0+)* | Job past `spec.activeDeadlineSeconds` | Bump the deadline in HelmRelease values, or chunk the migration. Investigate why the SQL took longer than expected. |
+| `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. If the namespace has a `ResourceQuota` that mandates limits, the pod is being rejected outright: set `spec.jobResources.limits`. |
+| `MigrationRunningLong` | Job still running after 30 min — possibly blocked on a database lock | Check the pod logs, then `pg_stat_activity` and `pg_locks` for a blocking transaction. Nothing is terminated; the migration keeps running. |
+| `MigrationTimeout` *(v0.10.0+)* | Job past `spec.jobActiveDeadlineSeconds`, so Kubernetes is terminating it | Only reachable when the deadline is set on the MigraineRelease. The migration was killed partway through — check `migraine_revisions` for partial-apply state, then either raise the deadline or chunk the migration. |
+| `DeletionPending` | The release is being deleted, but a migration is still applying | Wait — the delete completes on its own when the Job finishes. See [Deleting a release while a migration is running](#deleting-a-release-while-a-migration-is-running). |
 | `MigrationFailed` | Job exited non-zero (migraine error, OOMKilled, etc.) | `kubectl logs job/<release>-migrate-<hash>` — read migraine's own error output. Also check `migraine_revisions` table for partial-apply state. |
+
+## A migration that will not finish
+
+There are two separate mechanisms here, and only one of them terminates
+anything.
+
+**Reporting is on by default.** A Job still running after 30 minutes is
+reported as `Ready=False`, reason `MigrationRunningLong`, with a message naming
+the Job. Nothing is killed — the migration keeps going. This exists so a
+migration wedged on a database lock becomes visible without someone happening
+to notice it. From the cluster side:
+
+```
+kubectl logs job/<release>-migrate-<hash>
+```
+
+and from the database side, look for the transaction holding things up:
+
+```sql
+SELECT pid, state, wait_event_type, wait_event, query
+FROM pg_stat_activity WHERE state <> 'idle';
+```
+
+**Termination is opt-in.** `spec.jobActiveDeadlineSeconds` bounds how long the
+migration may run before Kubernetes kills it:
+
+```yaml
+spec:
+  jobActiveDeadlineSeconds: 1800
+```
+
+It is unset by default on purpose. Killing a migration partway through leaves
+the database wherever the interrupted transaction stopped, so a deadline that
+is merely too short causes exactly the damage it was meant to prevent. Set it
+only for a migration whose duration you know, and treat the resulting
+`MigrationTimeout` as a partial apply: check `migraine_revisions` before
+retrying.
+
+## Deleting a release while a migration is running
+
+The migration Job carries an ownerReference back to its MigraineRelease, so
+deleting the release would cascade-delete the Job — interrupting migraine
+partway through and leaving the database wherever the transaction stopped.
+
+Releases therefore carry the finalizer
+`migraine.gorangers.dev/migration-protection`. Deleting one mid-migration is
+accepted by the API server but does not complete: the object stays, with
+
+```
+Ready=False  Reason=DeletionPending
+```
+
+and a message naming the Job it is waiting for. The Job is left running. When
+it reaches a terminal state — succeeded or failed — the finalizer is removed
+and the delete completes without further action.
+
+Nothing waits when there is nothing to protect. A release that never started a
+migration, or whose Job has already finished or been deleted, goes away
+immediately.
+
+### Forcing the delete
+
+A migration wedged on a database lock would otherwise make the release
+undeletable, so there is a way out:
+
+```
+kubectl annotate migrainerelease <name> migraine.gorangers.dev/force-delete=true
+```
+
+The finalizer is released on the next reconcile and the Job is cascade-deleted
+with the release — **killing the migration mid-apply**. That is the exact harm
+the finalizer exists to prevent, so use it only for a migration you have
+already decided to abandon, and check `migraine_revisions` afterwards for
+partial-apply state.
+
+Only the literal `true` forces. Any other value, including a typo such as
+`yes`, leaves the protection on.
 
 ## Recovering from Failed state (v0.10.0+ automatic)
 
@@ -56,6 +135,42 @@ a Failed-state Job, check:
 4. **There were no transient API errors.** Recovery returns the error
    verbatim to the reconcile manager which requeues with backoff. Check
    operator logs for repeated `Get` failures.
+
+## Metrics and alerts
+
+The operator exposes these on its metrics endpoint, labelled by `namespace` and
+`name`:
+
+| Metric | Type | Use it for |
+|---|---|---|
+| `migraine_release_phase` | gauge | Which phase a release is in. Exactly one phase is `1`; the rest are `0`. |
+| `migraine_release_migration_running_seconds` | gauge | How long the current migration has been running. `0` when none is. |
+| `migraine_release_migration_total` | counter | Success and failure counts, by `result`. |
+| `migraine_release_migration_duration_seconds` | histogram | How long finished migrations took. |
+| `migraine_release_recovery_total` | counter | Times the operator re-created a missing Job. |
+
+Series are removed when a release is deleted, so a stale alert never points at
+a release that no longer exists.
+
+`config/prometheus/alerts.yaml` ships a `PrometheusRule` covering the failures
+worth waking up for: a migration stuck over 30 minutes, a failed migration, a
+release stuck Pending for 15 minutes, repeated Job recovery, and the operator
+itself not being scraped. It renders with the rest of `config/prometheus`.
+Tune the `for:` durations to your deployment cadence — the defaults assume
+migrations finish in minutes.
+
+Useful queries:
+
+```promql
+# Migrations running longer than 10 minutes, right now
+migraine_release_migration_running_seconds > 600
+
+# Failure rate over the last day
+sum(rate(migraine_release_migration_total{result="failed"}[1d])) by (namespace, name)
+
+# Releases currently failed
+migraine_release_phase{phase="Failed"} == 1
+```
 
 ## Reading the recovery counter
 

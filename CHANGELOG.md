@@ -7,6 +7,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Migrations are now observable, and the operator ships its own alerts.** The
+  only custom metric was a counter of Job re-creations: "this migration has
+  been running for forty minutes" could not be expressed as a query, so the
+  only detector for the failure that matters most was a person noticing. Four
+  metrics, labelled by namespace and release:
+
+  | Metric | Type | What it answers |
+  |---|---|---|
+  | `migraine_release_phase` | gauge | Which phase is this release in right now |
+  | `migraine_release_migration_running_seconds` | gauge | How long has the current migration been going |
+  | `migraine_release_migration_total` | counter | How often do migrations succeed and fail here |
+  | `migraine_release_migration_duration_seconds` | histogram | How long do migrations take |
+
+  `migraine_release_phase` sets exactly one phase to 1 and clears the rest, so
+  a rule like "Failed for 15m" cannot fire on a release that has since
+  recovered. The running-seconds gauge is reset to 0 the moment a Job reaches a
+  terminal state — a gauge left at its last value keeps an alert firing
+  forever. Every series for a release is dropped when its finalizer is
+  released, so nothing outlives the object it describes.
+
+  `config/prometheus/alerts.yaml` ships a `PrometheusRule` with five alerts —
+  migration stuck, migration failed, release stuck Pending, recovery churn, and
+  operator not scraped — each carrying a `runbook_url` into
+  `docs/troubleshooting.md`. It renders through the existing
+  `config/prometheus` kustomization alongside the ServiceMonitor.
+
+- **A migration that will not finish now becomes visible, and can be bounded.**
+  A migration blocked on a database lock ran indefinitely and the only detector
+  was a person noticing. Two changes, deliberately separate:
+
+  A Job still running after 30 minutes is now reported as `Ready=False` with
+  reason `MigrationRunningLong`, naming the Job and pointing at
+  `pg_stat_activity`. Nothing is terminated — the migration keeps running.
+  Reporting is on for every release, because noticing a wedged migration should
+  not require a decision in advance.
+
+  `spec.jobActiveDeadlineSeconds` bounds how long a migration may run before
+  Kubernetes terminates it. It is unset by default and stays that way:
+  terminating a migration partway through leaves the database wherever the
+  interrupted transaction stopped, so a deadline that is merely too short
+  causes the damage it was meant to prevent.
+
+### Fixed
+
+- **`MigrationTimeout` was unreachable.** `jobPastDeadline` has existed since
+  v0.10.0 and the reconciler called it, but no field ever set the Job's
+  `activeDeadlineSeconds` it reads — the branch could not fire for any Job this
+  operator created, and the troubleshooting table documented a remediation for
+  a state that could not occur. `spec.jobActiveDeadlineSeconds` above is what
+  makes the reason reachable; the table now says so.
+
+- **Migration Jobs now request resources, so the scheduler stops treating them
+  as disposable.** Every container the operator created — the migration itself
+  and the init containers that unpack the catalogue — was built with no
+  resource requests at all. That put the pod in QoS class BestEffort: the
+  kubelet evicts those first under node pressure, killing migraine mid-apply,
+  and a namespace whose ResourceQuota mandates requests refused to schedule the
+  pod at all, hanging the release with no obvious cause.
+
+  The migration container now requests `100m` CPU and `128Mi` memory by
+  default; init containers request `10m` and `32Mi`. Override with the new
+  `spec.jobResources`:
+
+  ```yaml
+  spec:
+    jobResources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+  ```
+
+  The defaults set **no limits**, deliberately. Requests are what buy
+  scheduling protection; a memory limit can only turn an unexpectedly large
+  migration into an OOMKill partway through, and a CPU limit throttles a
+  transaction while it holds locks. Set limits explicitly when a ResourceQuota
+  requires them or the migration's appetite is known.
+
+  `spec.jobResources` is merged over the defaults per quantity, not wholesale:
+  setting only a limit keeps the default requests rather than silently
+  returning the pod to BestEffort. It applies to the migration container only —
+  init containers untar a file and keep their own footprint, since the
+  scheduler takes the maximum of init requests and would otherwise raise the
+  pod's scheduling bar for work that never needs it.
+
+- **Deleting a MigraineRelease no longer kills a migration mid-apply.** The
+  migration Job carries an ownerReference back to its release, so
+  `kubectl delete migrainerelease` cascade-deleted the Job through the garbage
+  collector — interrupting migraine partway through and leaving the database
+  wherever the interrupted transaction stopped. It was the one routine operator
+  action that corrupted data.
+
+  Releases now carry the finalizer `migraine.gorangers.dev/migration-protection`,
+  added before any Job can be created. While a migration is in flight the delete
+  is held, the release reports `Ready=False` with reason `DeletionPending`, and
+  the Job is left alone. Once the Job reaches a terminal state the finalizer is
+  removed and the delete completes on its own.
+
+  Nothing waits when there is nothing to protect: a release with no recorded
+  Job, or one whose Job has already finished or vanished, is deleted in the
+  same reconcile.
+
+  A migration wedged on a database lock would otherwise make the release
+  undeletable forever, so there is a way out:
+
+  ```
+  kubectl annotate migrainerelease <name> migraine.gorangers.dev/force-delete=true
+  ```
+
+  This kills the migration mid-apply — the exact harm the finalizer exists to
+  prevent — so it is for a migration you have already decided to abandon. Only
+  the literal `true` forces; any other value, including a typo, keeps the
+  protection on.
+
 ## [v1.5.1] - 2026-08-30
 
 ### Changed
