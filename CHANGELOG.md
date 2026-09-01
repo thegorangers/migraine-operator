@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **CI fails when the generated manifests fall behind the code they come
+  from.** `config/crd`, `config/rbac` and `config/webhook` are generated from
+  the kubebuilder markers, and `api/*/zz_generated.deepcopy.go` from the types.
+  All four are committed, so all four can drift — a marker edited without a
+  regeneration ships RBAC that does not match what the controller asks for.
+  The workflow now regenerates and fails on any difference, the same check that
+  already guards the sqlc output in the migraine repository.
+
+  `go mod tidy` becomes a gate here too. It ran and the job moved on, which
+  proves nothing; it now fails on the diff.
+
 - **A broken release backs off instead of polling every ten seconds forever.**
   Every failure branch returned `ctrl.Result{RequeueAfter: 10s}, nil`. Because
   the error was not returned, controller-runtime's rate limiter never engaged:
