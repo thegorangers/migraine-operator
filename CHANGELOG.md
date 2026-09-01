@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A broken release backs off instead of polling every ten seconds forever.**
+  Every failure branch returned `ctrl.Result{RequeueAfter: 10s}, nil`. Because
+  the error was not returned, controller-runtime's rate limiter never engaged:
+  a release that could not resolve its tag re-read its Secret and its
+  ConfigMaps six times a minute, indefinitely, and the load was linear in the
+  number of broken releases.
+
+  Failures that are failures — tag resolution, computing the migrations hash —
+  now return the error and let the workqueue back the retries off. Failures
+  that are not failures do not retry at all: an empty `migrationTag` means CI
+  has not written the key yet, and the operator already watches those
+  ConfigMaps, so the write is what resumes the release.
+
+  The two remaining timers stay, and now say why in the code: a Job in flight
+  is polled because the running-long reason and the elapsed-seconds gauge are
+  only refreshed on a tick.
+
+  `MigrationTagEmpty` becomes a constant alongside the other reasons instead of
+  a bare string in the reconciler.
+
 - **The manager's resource numbers are measured rather than scaffolded.** They
   were kubebuilder's defaults, `TODO(user)` comment included: requests
   10m/64Mi, limits 500m/128Mi.

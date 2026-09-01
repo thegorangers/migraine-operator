@@ -130,7 +130,13 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				ObservedGeneration: release.Generation,
 			})
 		})
-		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+		// Return the error rather than a fixed RequeueAfter. Only a returned
+		// error engages the workqueue's exponential backoff; with nil, a
+		// release that can never resolve its tag polls the API server every
+		// ten seconds forever, re-reading its Secret each time. No
+		// RequeueAfter alongside it — that would override the backoff.
+		return ctrl.Result{}, fmt.Errorf("resolve tag: %w", err)
 	}
 
 	// 3. Resolve the migration tag (for --tag flag).
@@ -148,12 +154,16 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
-				Reason:             "MigrationTagEmpty",
+				Reason:             migrainev1alpha1.ReasonMigrationTagEmpty,
 				Message:            "migrationTag is empty — ensure changelog.yml has version and CI sets migrationTag in ConfigMap",
 				ObservedGeneration: release.Generation,
 			})
 		})
-		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+		// Not an error and not a timer: CI has not written the key yet, and
+		// the ConfigMap watch below wakes this release when it does. Polling
+		// in the meantime only adds load to the wait.
+		return ctrl.Result{}, nil
 	}
 
 	// 4. Compute migrations hash (for ConfigMap source).
@@ -162,7 +172,8 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		hash, err := r.computeMigrationsHash(ctx, &release)
 		if err != nil {
 			log.Error(err, "Failed to compute migrations hash")
-			return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+			return ctrl.Result{}, fmt.Errorf("compute migrations hash: %w", err)
 		}
 		migrationsHash = hash
 	}
@@ -312,6 +323,9 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	reason, message := r.classifyRunningJob(ctx, release, &job)
 	recordMigrationRunning(release.Namespace, release.Name, &job)
 	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
+	// A timer, not a retry: the Job watch already wakes us on completion, but
+	// the running-long reason and the elapsed-seconds gauge are only refreshed
+	// on a tick, and nothing else produces one while a migration runs.
 	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
 	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		setCondition(s, metav1.Condition{

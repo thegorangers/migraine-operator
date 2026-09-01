@@ -47,6 +47,7 @@ const (
 	ReasonMigrationTimeout     = "MigrationTimeout"
 	ReasonDeletionPending      = "DeletionPending"
 	ReasonMigrationRunningLong = "MigrationRunningLong"
+	ReasonMigrationTagEmpty    = "MigrationTagEmpty"
 )
 
 // SourceSpec defines where to find migration files.

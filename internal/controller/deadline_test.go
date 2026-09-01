@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -110,7 +111,7 @@ func TestReconcile_LongRunningMigrationIsReported(t *testing.T) {
 	var updated migrav1alpha1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
 
-	cond := findCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, migrav1alpha1.ReasonMigrationRunningLong, cond.Reason)
 	assert.Contains(t, cond.Message, job.Name, "the message must name the Job to look at")
@@ -149,7 +150,7 @@ func TestReconcile_NormalMigrationKeepsRunningReason(t *testing.T) {
 
 	var updated migrav1alpha1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
-	cond := findCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, migrav1alpha1.ReasonMigrationRunning, cond.Reason)
 }

@@ -10,6 +10,7 @@ import (
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
@@ -110,7 +111,7 @@ func TestReconcile_DeletionBlockedWhileMigrationRunning(t *testing.T) {
 	}, &stillThere), "the in-flight migration Job must survive the delete request")
 
 	// Operators need to see why the delete is hanging.
-	cond := findCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
 	require.NotNil(t, cond, "a Ready condition must explain the pending deletion")
 	assert.Equal(t, migrav1alpha1.ReasonDeletionPending, cond.Reason)
 }
@@ -258,14 +259,4 @@ func TestReconcile_DeletionDoesNotCreateJob(t *testing.T) {
 	var jobs batchv1.JobList
 	require.NoError(t, cl.List(context.Background(), &jobs))
 	assert.Empty(t, jobs.Items, "reconcile of a deleting release must not create a migration Job")
-}
-
-func findCondition(conditions []metav1.Condition, condType string) *metav1.Condition {
-	for i := range conditions {
-		if conditions[i].Type == condType {
-			return &conditions[i]
-		}
-	}
-
-	return nil
 }
