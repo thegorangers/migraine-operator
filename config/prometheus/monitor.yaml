@@ -10,17 +10,18 @@ metadata:
   namespace: system
 spec:
   endpoints:
+    # Plain HTTP on purpose. The manager serves metrics with controller-runtime's
+    # defaults — no SecureServing, no authn/authz filter — so a scheme of https
+    # here would put Prometheus in a TLS handshake with an HTTP listener and
+    # every scrape would fail. What limits access is the NetworkPolicy in
+    # config/network-policy, which admits only namespaces labelled
+    # `metrics: enabled`.
+    #
+    # If your cluster's CNI does not enforce NetworkPolicy, or your organisation
+    # requires encryption in transit, put the operator behind a service mesh:
+    # it gives mTLS without the operator having to manage a certificate.
     - path: /metrics
-      port: https # Ensure this is the name of the port that exposes HTTPS metrics
-      scheme: https
-      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-      tlsConfig:
-        # TODO(user): The option insecureSkipVerify: true is not recommended for production since it disables
-        # certificate verification, exposing the system to potential man-in-the-middle attacks.
-        # For production environments, it is recommended to use cert-manager for automatic TLS certificate management.
-        # To apply this configuration, enable cert-manager and use the patch located at config/prometheus/servicemonitor_tls_patch.yaml,
-        # which securely references the certificate from the 'metrics-server-cert' secret.
-        insecureSkipVerify: true
+      port: metrics
   selector:
     matchLabels:
       control-plane: controller-manager

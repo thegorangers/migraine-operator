@@ -1,4 +1,7 @@
-# This patch adds the args to allow exposing the metrics endpoint using HTTPS
+# The metrics endpoint is plain HTTP: the manager builds its metrics server
+# with controller-runtime's defaults and never enables SecureServing or an
+# authn/authz filter. Access is controlled at the network layer instead — see
+# config/network-policy — which is how an ordinary service exposes /metrics.
 - op: add
   path: /spec/template/spec/containers/0/args/0
-  value: --metrics-bind-address=:8443
+  value: --metrics-bind-address=:8080

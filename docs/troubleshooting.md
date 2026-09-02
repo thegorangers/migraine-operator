@@ -174,32 +174,36 @@ migraine_release_phase{phase="Failed"} == 1
 
 ## Reading the recovery counter
 
-The `migraine_release_recovery_total{namespace, name}` counter is
-exposed at the controller-runtime metrics endpoint. **Metrics are
-disabled by default** — the operator's `--metrics-bind-address` flag
-defaults to `"0"` (off) and the canonical `config/default`
-kustomization enables HTTPS on `:8443` (cert-protected). For
-internal port-forward debugging, the simplest path is to enable HTTP
-metrics on `:8080`:
+The `migraine_release_recovery_total{namespace, name}` counter is exposed at
+the controller-runtime metrics endpoint, along with the metrics listed above.
 
-```yaml
-# In your Deployment manifest's container args:
-args:
-  - --metrics-bind-address=:8080
-```
+**The endpoint is plain HTTP, on purpose.** The manager builds its metrics
+server with controller-runtime's defaults: no TLS, no authn/authz filter. What
+limits access is the NetworkPolicy in `config/network-policy`, which admits
+only pods in namespaces labelled `metrics: enabled` — the same control an
+ordinary service would use. The metrics themselves carry namespaces, release
+names, phases and durations; no secrets.
 
-Then:
+Two caveats worth checking against your cluster. A CNI that does not enforce
+NetworkPolicy leaves the endpoint open to every pod. And if your organisation
+requires encryption in transit regardless of content, put the operator behind a
+service mesh rather than giving it a certificate to manage — the operator does
+not terminate TLS on this port and is not meant to.
+
+`config/default` binds it to `:8080` and exposes it as the `metrics` port of
+`controller-manager-metrics-service`. To read it by hand:
 
 ```bash
-kubectl -n migraine-system port-forward deploy/migraine-operator 8080:8080
-curl -s http://localhost:8080/metrics | grep migraine_release_recovery_total
+kubectl -n migraine-operator-system port-forward \
+  deploy/migraine-operator-controller-manager 8080:8080
+curl -s http://localhost:8080/metrics | grep migraine_release
 ```
 
-If running with the default HTTPS setup on `:8443`, use
-`port-forward … 8443:8443` and `curl -k https://localhost:8443/metrics`
-with a bearer token bound to a ServiceAccount that has
-`/metrics` RBAC. (The default ClusterRoleBinding is sufficient for
-the operator's own SA — see `config/rbac/metrics_*.yaml`.)
+To have Prometheus scrape it, uncomment `- ../prometheus` and
+`- ../network-policy` in `config/default/kustomization.yaml`. Both are opt-in
+because the ServiceMonitor and PrometheusRule need the Prometheus Operator's
+CRDs to be installed first; `kubectl apply` fails without them. That overlay is
+also what installs the alert rules in `config/prometheus/alerts.yaml`.
 
 A non-zero counter is informational: it tells you how often operators
 have been cleaning up after the controller. Sustained increases warrant

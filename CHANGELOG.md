@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The metrics manifests described a service the operator does not run.** The
+  manager serves `/metrics` over plain HTTP — it builds its metrics server with
+  controller-runtime's defaults and never enables `SecureServing` or an
+  authn/authz filter; the flag's own help says so. The manifests meanwhile
+  configured `:8443`, a port named `https`, and a ServiceMonitor with
+  `scheme: https`, a bearer token and `insecureSkipVerify: true`. Anyone who
+  enabled the Prometheus overlay would have had Prometheus open a TLS handshake
+  against an HTTP listener, and every scrape would have failed.
+
+  That `insecureSkipVerify: true` was not weak security, it was decoration on a
+  mismatch, and the `TODO(user)` above it pointed at a cert-manager patch for a
+  mode this operator does not run. Manifests now match the code: `:8080`, a port
+  named `metrics`, and a ServiceMonitor with no scheme, token or TLS block. The
+  NetworkPolicy moves to the same port.
+
+  `config/prometheus/monitor_tls_patch.yaml` and
+  `config/default/cert_metrics_manager_patch.yaml` are removed along with the
+  commented cert-manager wiring for metrics certificates — all of it belonged to
+  the unused mode.
+
+  Access control is the NetworkPolicy, which admits only namespaces labelled
+  `metrics: enabled`. `docs/troubleshooting.md` records that this is deliberate,
+  and names the two cases where it is not enough: a CNI that does not enforce
+  NetworkPolicy, and a policy requiring encryption in transit — where the answer
+  is a service mesh, not a certificate for the operator to manage.
+
 ### Changed
 
 - **CI fails when the generated manifests fall behind the code they come
