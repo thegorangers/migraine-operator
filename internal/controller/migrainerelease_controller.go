@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -41,6 +42,26 @@ import (
 const (
 	requeueInterval            = 10 * time.Second
 	schedulingStalledThreshold = 5 * time.Minute
+
+	// runningLongThreshold is when an in-flight migration stops looking normal
+	// and starts looking wedged. It only changes the reported reason — nothing
+	// is terminated — so it is set generously enough to stay quiet for honest
+	// long migrations while still surfacing a lock wait the same day.
+	runningLongThreshold = 30 * time.Minute
+
+	// migrationFinalizer keeps a MigraineRelease alive until any migration it
+	// launched has reached a terminal state. Without it, deleting the release
+	// cascade-deletes the migration Job through its ownerReference — killing
+	// migraine mid-apply and leaving the database in whatever state the
+	// interrupted transaction left behind.
+	migrationFinalizer = "migraine.gorangers.dev/migration-protection"
+
+	// forceDeleteAnnotation releases the hold above without waiting. A
+	// migration wedged on a lock would otherwise make the release
+	// undeletable forever, trading a data-safety failure for an
+	// availability one. Only the literal "true" forces: anything else,
+	// including a typo, fails closed and keeps protecting.
+	forceDeleteAnnotation = "migraine.gorangers.dev/force-delete"
 )
 
 // MigraineReleaseReconciler reconciles a MigraineRelease object
@@ -78,6 +99,23 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, err
 	}
 
+	// 1a. Deletion. Handled before anything else: by the time a release is
+	// being deleted its ConfigMaps and Secrets may already be gone, so tag
+	// resolution below would fail on objects we no longer need.
+	if !release.DeletionTimestamp.IsZero() {
+		return r.reconcileDeletion(ctx, &release)
+	}
+
+	// 1b. Claim the release before any Job can be created. Ordering matters:
+	// a finalizer added after the Job leaves a window where a delete races
+	// past us to the garbage collector.
+	if !controllerutil.ContainsFinalizer(&release, migrationFinalizer) {
+		controllerutil.AddFinalizer(&release, migrationFinalizer)
+		if err := r.Update(ctx, &release); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// 2. Resolve the effective tag.
 	tag, err := resolveTag(ctx, r.Client, &release)
 	if err != nil {
@@ -92,7 +130,13 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				ObservedGeneration: release.Generation,
 			})
 		})
-		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+		// Return the error rather than a fixed RequeueAfter. Only a returned
+		// error engages the workqueue's exponential backoff; with nil, a
+		// release that can never resolve its tag polls the API server every
+		// ten seconds forever, re-reading its Secret each time. No
+		// RequeueAfter alongside it — that would override the backoff.
+		return ctrl.Result{}, fmt.Errorf("resolve tag: %w", err)
 	}
 
 	// 3. Resolve the migration tag (for --tag flag).
@@ -110,12 +154,16 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
-				Reason:             "MigrationTagEmpty",
+				Reason:             migrainev1alpha1.ReasonMigrationTagEmpty,
 				Message:            "migrationTag is empty — ensure changelog.yml has version and CI sets migrationTag in ConfigMap",
 				ObservedGeneration: release.Generation,
 			})
 		})
-		return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+		// Not an error and not a timer: CI has not written the key yet, and
+		// the ConfigMap watch below wakes this release when it does. Polling
+		// in the meantime only adds load to the wait.
+		return ctrl.Result{}, nil
 	}
 
 	// 4. Compute migrations hash (for ConfigMap source).
@@ -124,7 +172,8 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		hash, err := r.computeMigrationsHash(ctx, &release)
 		if err != nil {
 			log.Error(err, "Failed to compute migrations hash")
-			return ctrl.Result{RequeueAfter: requeueInterval}, nil
+
+			return ctrl.Result{}, fmt.Errorf("compute migrations hash: %w", err)
 		}
 		migrationsHash = hash
 	}
@@ -224,6 +273,9 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		r.Recorder.Eventf(release, nil, "Normal", "MigrationApplied", "Reconcile",
 			"Migration Job %s completed successfully for tag %s", job.Name, tag)
 
+		recordMigrationFinished(release.Namespace, release.Name, resultSucceeded, &job)
+		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseApplied)
+
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseApplied
 			s.CurrentTag = tag
@@ -244,6 +296,9 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		log.Info("Migration Job failed", "job", job.Name)
 		r.Recorder.Eventf(release, nil, "Warning", "MigrationFailed", "Reconcile",
 			"Migration Job %s failed", job.Name)
+
+		recordMigrationFinished(release.Namespace, release.Name, resultFailed, &job)
+		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseFailed)
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseFailed
@@ -266,6 +321,11 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// docs/plans/2026-05-16-v0.10.0-failed-recovery-design.md §"#7 Reason
 	// enrichment").
 	reason, message := r.classifyRunningJob(ctx, release, &job)
+	recordMigrationRunning(release.Namespace, release.Name, &job)
+	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
+	// A timer, not a retry: the Job watch already wakes us on completion, but
+	// the running-long reason and the elapsed-seconds gauge are only refreshed
+	// on a tick, and nothing else produces one while a migration runs.
 	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
 	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		setCondition(s, metav1.Condition{
@@ -305,6 +365,14 @@ func (r *MigraineReleaseReconciler) classifyRunningJob(
 	case podSchedulingStalled(pods, schedulingStalledThreshold):
 		return migrainev1alpha1.ReasonSchedulingStalled,
 			"Migration Job pod cannot be scheduled (Pending without container statuses for >5min). Check cluster capacity / node affinity."
+	case jobRunningLong(job, runningLongThreshold):
+		// Ranked below the pod signals: an unschedulable pod that has been
+		// Pending for an hour is unschedulable, not slow, and saying so is
+		// more useful.
+		return migrainev1alpha1.ReasonMigrationRunningLong,
+			"Migration Job " + job.Name + " has been running for over " +
+				runningLongThreshold.String() + ". Check the pod logs and the database for a " +
+				"blocked transaction (pg_stat_activity, pg_locks)."
 	default:
 		return migrainev1alpha1.ReasonMigrationRunning,
 			"Migration Job " + job.Name + " is running"
@@ -376,6 +444,9 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 			"Created migration Job %s for tag %s", job.Name, tag)
 	}
 
+	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
+	recordMigrationRunning(release.Namespace, release.Name, job)
+
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		s.Phase = migrainev1alpha1.PhaseRunning
 		s.JobName = job.Name
@@ -446,8 +517,20 @@ func (r *MigraineReleaseReconciler) recordedJobAlive(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 ) (bool, error) {
+	job, err := r.recordedJob(ctx, release)
+
+	return job != nil, err
+}
+
+// recordedJob returns the Job named in Status, or nil when it is gone. It is
+// the shared definition of "gone" behind recordedJobAlive and the deletion
+// hold: not found, or found under a different UID.
+func (r *MigraineReleaseReconciler) recordedJob(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) (*batchv1.Job, error) {
 	if release.Status.JobName == "" {
-		return false, nil
+		return nil, nil
 	}
 	var job batchv1.Job
 	err := r.Get(ctx, types.NamespacedName{
@@ -455,18 +538,19 @@ func (r *MigraineReleaseReconciler) recordedJobAlive(
 		Namespace: release.Namespace,
 	}, &job)
 	if apierrors.IsNotFound(err) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	// UID mismatch means a third party deleted+recreated the Job; treat
 	// as gone. Only check when we recorded a UID (v0.10.0+); older
 	// releases without ObservedJobUID get name-only matching.
 	if release.Status.ObservedJobUID != "" && job.UID != release.Status.ObservedJobUID {
-		return false, nil
+		return nil, nil
 	}
-	return true, nil
+
+	return &job, nil
 }
 
 func (r *MigraineReleaseReconciler) updateStatus(
@@ -483,7 +567,7 @@ func (r *MigraineReleaseReconciler) updateStatus(
 
 func isJobComplete(job *batchv1.Job) bool {
 	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobComplete && c.Status == "True" {
+		if c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue {
 			return true
 		}
 	}
@@ -493,7 +577,7 @@ func isJobComplete(job *batchv1.Job) bool {
 
 func isJobFailed(job *batchv1.Job) bool {
 	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobFailed && c.Status == "True" {
+		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
 			return true
 		}
 	}

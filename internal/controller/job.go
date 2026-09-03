@@ -9,6 +9,7 @@ import (
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 )
@@ -43,6 +44,70 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, 
 // to inspect a failed Job's logs but short enough that history doesn't pile up across deploys.
 const defaultJobTTL int32 = 86400
 
+// defaultMigrationResources is what the migration container requests when
+// spec.jobResources is unset.
+//
+// Requests only, deliberately. A pod with no requests is QoS class BestEffort:
+// the kubelet evicts it first under node pressure, and a namespace whose
+// ResourceQuota mandates requests refuses to schedule it at all — one kills a
+// migration mid-apply, the other hangs the release. Requests fix both.
+//
+// Limits are left unset because they can only make things worse here: a memory
+// limit turns an unexpectedly large migration into an OOMKill partway through,
+// which is the failure mode this whole file works to avoid, and a CPU limit
+// throttles a transaction while it holds locks. Clusters that require limits
+// set them explicitly through spec.jobResources.
+//
+// The numbers cover migraine parsing a catalogue and streaming statements;
+// they are a floor for scheduling, not a measured ceiling.
+func defaultMigrationResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("128Mi"),
+		},
+	}
+}
+
+// defaultInitResources covers the init containers, which untar a file and
+// exit. They are sized independently of spec.jobResources: the scheduler takes
+// the maximum of the init requests and the sum of the main ones, so inflating
+// init to match a large migration request would raise the pod's scheduling bar
+// for work that never needs it.
+func defaultInitResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("10m"),
+			corev1.ResourceMemory: resource.MustParse("32Mi"),
+		},
+	}
+}
+
+// migrationResources merges spec.jobResources over the defaults per quantity.
+// Wholesale replacement would let someone who sets only a limit drop both
+// default requests and land the pod back in BestEffort without noticing.
+func migrationResources(release *migrav1alpha1.MigraineRelease) corev1.ResourceRequirements {
+	out := defaultMigrationResources()
+	if release.Spec.JobResources == nil {
+		return out
+	}
+
+	for name, q := range release.Spec.JobResources.Requests {
+		if out.Requests == nil {
+			out.Requests = corev1.ResourceList{}
+		}
+		out.Requests[name] = q
+	}
+	for name, q := range release.Spec.JobResources.Limits {
+		if out.Limits == nil {
+			out.Limits = corev1.ResourceList{}
+		}
+		out.Limits[name] = q
+	}
+
+	return out
+}
+
 // historyVolumeName and historyMountPath name the archived catalogue of the
 // version currently applied.
 //
@@ -59,6 +124,20 @@ const (
 	historyVolumeName    = "migrations-history"
 	historyRawVolumeName = "migrations-history-raw"
 	historyMountPath     = "/work/history"
+	// migrationsMountPath is where the catalogue is assembled and where
+	// migraine is pointed with -d. It appears in the volume mount, in both
+	// initContainer commands, and in the CLI args; they have to agree.
+	migrationsMountPath = "/work/migrations"
+	// defaultSourcePath is where an image-source catalogue lives inside the
+	// application image when spec.source.path is not set.
+	defaultSourcePath = "/migrations"
+	// yesFlag skips migraine's interactive confirmation: a Job has no one to
+	// answer it.
+	yesFlag = "--yes"
+	// applyCommand is the migraine subcommand a migration Job runs.
+	applyCommand = "apply"
+	// migrationsVolumeName names the volume the catalogue is assembled in.
+	migrationsVolumeName = "migrations"
 )
 
 // HistoryConfigMapName is the archive holding the catalogue that produced the
@@ -136,7 +215,7 @@ func buildMigrationJob(
 
 	var initContainers []corev1.Container
 	var volumes []corev1.Volume
-	migrationsMount := corev1.VolumeMount{Name: "migrations", MountPath: "/work/migrations"}
+	migrationsMount := corev1.VolumeMount{Name: migrationsVolumeName, MountPath: migrationsMountPath}
 
 	if release.Spec.Source.ConfigMapRef != nil {
 		// ConfigMap mode: CI stores a base64-encoded tar of the migrations directory
@@ -153,16 +232,18 @@ func buildMigrationJob(
 				},
 			},
 			{
-				Name: "migrations",
+				Name: migrationsVolumeName,
 				VolumeSource: corev1.VolumeSource{
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},
 			},
 		}
 		initContainers = []corev1.Container{{
-			Name:    "untar-migrations",
-			Image:   "busybox:1.37",
-			Command: []string{"sh", "-c", "base64 -d /raw/migrations.tar.b64 | tar -xf - -C /work/migrations && chmod -R 777 /work/migrations"},
+			Name:      "untar-migrations",
+			Resources: defaultInitResources(),
+			Image:     "busybox:1.37",
+			Command: []string{"sh", "-c", "base64 -d /raw/" + migrationsTarKey + " | tar -xf - -C " + migrationsMountPath +
+				" && chmod -R 777 " + migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
@@ -172,18 +253,19 @@ func buildMigrationJob(
 		// Image mode: initContainer copies migrations from app image.
 		sourcePath := release.Spec.Source.Path
 		if sourcePath == "" {
-			sourcePath = "/migrations"
+			sourcePath = defaultSourcePath
 		}
 		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
 
 		initContainers = []corev1.Container{{
 			Name:         "copy-migrations",
+			Resources:    defaultInitResources(),
 			Image:        appImage,
-			Command:      []string{"cp", "-r", sourcePath, "/work/migrations"},
+			Command:      []string{"cp", "-r", sourcePath, migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{migrationsMount},
 		}}
 		volumes = []corev1.Volume{{
-			Name: "migrations",
+			Name: migrationsVolumeName,
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
@@ -235,6 +317,7 @@ func buildMigrationJob(
 		// missing history is a fallback, not an error.
 		initContainers = append(initContainers, corev1.Container{
 			Name:         "untar-history",
+			Resources:    defaultInitResources(),
 			Image:        "busybox:1.37",
 			Command:      []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
 			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
@@ -258,7 +341,7 @@ func buildMigrationJob(
 			Name:      jobName,
 			Namespace: release.Namespace,
 			Labels: map[string]string{
-				"migraine.gorangers.dev/release": release.Name,
+				labelRelease: release.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1alpha1.GroupVersion.String(),
@@ -271,15 +354,20 @@ func buildMigrationJob(
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttl,
+			// nil when unset, which is the default: Kubernetes then imposes no
+			// deadline, and a migration is never terminated by a number nobody
+			// chose for it.
+			ActiveDeadlineSeconds: release.Spec.JobActiveDeadlineSeconds,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
 					ImagePullSecrets: pullSecrets,
 					InitContainers:   initContainers,
 					Containers: []corev1.Container{{
-						Name:  "migraine",
-						Image: release.Spec.MigraineImage,
-						Args:  buildMigraineArgs(migrationTag),
+						Name:      "migraine",
+						Resources: migrationResources(release),
+						Image:     release.Spec.MigraineImage,
+						Args:      buildMigraineArgs(migrationTag),
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
@@ -301,7 +389,7 @@ func buildMigrationJob(
 }
 
 func buildMigraineArgs(migrationTag string) []string {
-	args := []string{"apply", "--yes", "-d", "/work/migrations"}
+	args := []string{applyCommand, yesFlag, "-d", migrationsMountPath}
 	if migrationTag != "" {
 		args = append(args, "--tag", migrationTag)
 	}

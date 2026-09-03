@@ -50,6 +50,9 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 		DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
+		JobResources:               src.JobResources.DeepCopy(),
+		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
+		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
 	}
 }
 
@@ -64,6 +67,9 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 		DSN:                        DSNSpec{SecretRef: SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
+		JobResources:               src.JobResources.DeepCopy(),
+		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
+		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
 	}
 }
 

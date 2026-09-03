@@ -7,6 +7,223 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-09-04
+
+### Added
+
+- **Archived catalogues can be bounded by age, not just by count.**
+  `spec.catalogueTTLSeconds` evicts archives older than the given age. It
+  closes a gap `historyLimit` cannot: the count limit only trips when a new
+  archive arrives, so a service that stops deploying keeps whatever it had
+  indefinitely.
+
+  Unset by default, deliberately — a default would silently discard the down
+  migrations of a service that deploys rarely, and the first anyone would learn
+  of it is a rollback with nothing to read. The two bounds are independent:
+  whichever would remove an archive first does.
+
+  The archive matching `status.migrationsHash` is exempt from both. It is the
+  down migrations for the schema in the database right now, and after a
+  rollback it is often the oldest object in the set.
+
+  The `ownerReference` on the release was already there and is unchanged:
+  deleting a release collects its archives. It bounds nothing while the release
+  is alive, which is what these two limits are for.
+
+### Fixed
+
+- **The metrics manifests described a service the operator does not run.** The
+  manager serves `/metrics` over plain HTTP — it builds its metrics server with
+  controller-runtime's defaults and never enables `SecureServing` or an
+  authn/authz filter; the flag's own help says so. The manifests meanwhile
+  configured `:8443`, a port named `https`, and a ServiceMonitor with
+  `scheme: https`, a bearer token and `insecureSkipVerify: true`. Anyone who
+  enabled the Prometheus overlay would have had Prometheus open a TLS handshake
+  against an HTTP listener, and every scrape would have failed.
+
+  That `insecureSkipVerify: true` was not weak security, it was decoration on a
+  mismatch, and the `TODO(user)` above it pointed at a cert-manager patch for a
+  mode this operator does not run. Manifests now match the code: `:8080`, a port
+  named `metrics`, and a ServiceMonitor with no scheme, token or TLS block. The
+  NetworkPolicy moves to the same port.
+
+  `config/prometheus/monitor_tls_patch.yaml` and
+  `config/default/cert_metrics_manager_patch.yaml` are removed along with the
+  commented cert-manager wiring for metrics certificates — all of it belonged to
+  the unused mode.
+
+  Access control is the NetworkPolicy, which admits only namespaces labelled
+  `metrics: enabled`. `docs/troubleshooting.md` records that this is deliberate,
+  and names the two cases where it is not enough: a CNI that does not enforce
+  NetworkPolicy, and a policy requiring encryption in transit — where the answer
+  is a service mesh, not a certificate for the operator to manage.
+
+### Changed
+
+- **CI fails when the generated manifests fall behind the code they come
+  from.** `config/crd`, `config/rbac` and `config/webhook` are generated from
+  the kubebuilder markers, and `api/*/zz_generated.deepcopy.go` from the types.
+  All four are committed, so all four can drift — a marker edited without a
+  regeneration ships RBAC that does not match what the controller asks for.
+  The workflow now regenerates and fails on any difference, the same check that
+  already guards the sqlc output in the migraine repository.
+
+  `go mod tidy` becomes a gate here too. It ran and the job moved on, which
+  proves nothing; it now fails on the diff.
+
+- **A broken release backs off instead of polling every ten seconds forever.**
+  Every failure branch returned `ctrl.Result{RequeueAfter: 10s}, nil`. Because
+  the error was not returned, controller-runtime's rate limiter never engaged:
+  a release that could not resolve its tag re-read its Secret and its
+  ConfigMaps six times a minute, indefinitely, and the load was linear in the
+  number of broken releases.
+
+  Failures that are failures — tag resolution, computing the migrations hash —
+  now return the error and let the workqueue back the retries off. Failures
+  that are not failures do not retry at all: an empty `migrationTag` means CI
+  has not written the key yet, and the operator already watches those
+  ConfigMaps, so the write is what resumes the release.
+
+  The two remaining timers stay, and now say why in the code: a Job in flight
+  is polled because the running-long reason and the elapsed-seconds gauge are
+  only refreshed on a tick.
+
+  `MigrationTagEmpty` becomes a constant alongside the other reasons instead of
+  a bare string in the reconciler.
+
+- **The manager's resource numbers are measured rather than scaffolded.** They
+  were kubebuilder's defaults, `TODO(user)` comment included: requests
+  10m/64Mi, limits 500m/128Mi.
+
+  Resident memory is dominated by the informer caches and grows with the number
+  of MigraineReleases and the Jobs and Pods they own — about 22Mi with none,
+  38Mi at 250, and past 128Mi at 500, still climbing when the run ended. A mass
+  delete adds roughly 40% on top of steady state. The memory limit moves to
+  512Mi, about four times the 500-release figure, because an OOMKill here stops
+  reconciling every release in the cluster.
+
+  The CPU limit is removed rather than raised. A burst creating 500 releases
+  averaged 181m against the old 500m ceiling, and the manager serves the
+  conversion and validating webhooks — throttling those does not slow a
+  reconcile, it fails an admission request. Requests become 50m/128Mi.
+
+  Method, numbers and reproduction steps are in `docs/capacity.md`, so the
+  figures can be re-derived when the reconciler's watches change.
+
+### Added
+
+- **Migrations are now observable, and the operator ships its own alerts.** The
+  only custom metric was a counter of Job re-creations: "this migration has
+  been running for forty minutes" could not be expressed as a query, so the
+  only detector for the failure that matters most was a person noticing. Four
+  metrics, labelled by namespace and release:
+
+  | Metric | Type | What it answers |
+  |---|---|---|
+  | `migraine_release_phase` | gauge | Which phase is this release in right now |
+  | `migraine_release_migration_running_seconds` | gauge | How long has the current migration been going |
+  | `migraine_release_migration_total` | counter | How often do migrations succeed and fail here |
+  | `migraine_release_migration_duration_seconds` | histogram | How long do migrations take |
+
+  `migraine_release_phase` sets exactly one phase to 1 and clears the rest, so
+  a rule like "Failed for 15m" cannot fire on a release that has since
+  recovered. The running-seconds gauge is reset to 0 the moment a Job reaches a
+  terminal state — a gauge left at its last value keeps an alert firing
+  forever. Every series for a release is dropped when its finalizer is
+  released, so nothing outlives the object it describes.
+
+  `config/prometheus/alerts.yaml` ships a `PrometheusRule` with five alerts —
+  migration stuck, migration failed, release stuck Pending, recovery churn, and
+  operator not scraped — each carrying a `runbook_url` into
+  `docs/troubleshooting.md`. It renders through the existing
+  `config/prometheus` kustomization alongside the ServiceMonitor.
+
+- **A migration that will not finish now becomes visible, and can be bounded.**
+  A migration blocked on a database lock ran indefinitely and the only detector
+  was a person noticing. Two changes, deliberately separate:
+
+  A Job still running after 30 minutes is now reported as `Ready=False` with
+  reason `MigrationRunningLong`, naming the Job and pointing at
+  `pg_stat_activity`. Nothing is terminated — the migration keeps running.
+  Reporting is on for every release, because noticing a wedged migration should
+  not require a decision in advance.
+
+  `spec.jobActiveDeadlineSeconds` bounds how long a migration may run before
+  Kubernetes terminates it. It is unset by default and stays that way:
+  terminating a migration partway through leaves the database wherever the
+  interrupted transaction stopped, so a deadline that is merely too short
+  causes the damage it was meant to prevent.
+
+### Fixed
+
+- **`MigrationTimeout` was unreachable.** `jobPastDeadline` has existed since
+  v0.10.0 and the reconciler called it, but no field ever set the Job's
+  `activeDeadlineSeconds` it reads — the branch could not fire for any Job this
+  operator created, and the troubleshooting table documented a remediation for
+  a state that could not occur. `spec.jobActiveDeadlineSeconds` above is what
+  makes the reason reachable; the table now says so.
+
+- **Migration Jobs now request resources, so the scheduler stops treating them
+  as disposable.** Every container the operator created — the migration itself
+  and the init containers that unpack the catalogue — was built with no
+  resource requests at all. That put the pod in QoS class BestEffort: the
+  kubelet evicts those first under node pressure, killing migraine mid-apply,
+  and a namespace whose ResourceQuota mandates requests refused to schedule the
+  pod at all, hanging the release with no obvious cause.
+
+  The migration container now requests `100m` CPU and `128Mi` memory by
+  default; init containers request `10m` and `32Mi`. Override with the new
+  `spec.jobResources`:
+
+  ```yaml
+  spec:
+    jobResources:
+      requests: { cpu: 250m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+  ```
+
+  The defaults set **no limits**, deliberately. Requests are what buy
+  scheduling protection; a memory limit can only turn an unexpectedly large
+  migration into an OOMKill partway through, and a CPU limit throttles a
+  transaction while it holds locks. Set limits explicitly when a ResourceQuota
+  requires them or the migration's appetite is known.
+
+  `spec.jobResources` is merged over the defaults per quantity, not wholesale:
+  setting only a limit keeps the default requests rather than silently
+  returning the pod to BestEffort. It applies to the migration container only —
+  init containers untar a file and keep their own footprint, since the
+  scheduler takes the maximum of init requests and would otherwise raise the
+  pod's scheduling bar for work that never needs it.
+
+- **Deleting a MigraineRelease no longer kills a migration mid-apply.** The
+  migration Job carries an ownerReference back to its release, so
+  `kubectl delete migrainerelease` cascade-deleted the Job through the garbage
+  collector — interrupting migraine partway through and leaving the database
+  wherever the interrupted transaction stopped. It was the one routine operator
+  action that corrupted data.
+
+  Releases now carry the finalizer `migraine.gorangers.dev/migration-protection`,
+  added before any Job can be created. While a migration is in flight the delete
+  is held, the release reports `Ready=False` with reason `DeletionPending`, and
+  the Job is left alone. Once the Job reaches a terminal state the finalizer is
+  removed and the delete completes on its own.
+
+  Nothing waits when there is nothing to protect: a release with no recorded
+  Job, or one whose Job has already finished or vanished, is deleted in the
+  same reconcile.
+
+  A migration wedged on a database lock would otherwise make the release
+  undeletable forever, so there is a way out:
+
+  ```
+  kubectl annotate migrainerelease <name> migraine.gorangers.dev/force-delete=true
+  ```
+
+  This kills the migration mid-apply — the exact harm the finalizer exists to
+  prevent — so it is for a migration you have already decided to abandon. Only
+  the literal `true` forces; any other value, including a typo, keeps the
+  protection on.
+
 ## [v1.5.1] - 2026-08-30
 
 ### Changed

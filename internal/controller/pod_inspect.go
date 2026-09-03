@@ -28,7 +28,7 @@ func podImagePullStuck(pods []corev1.Pod) bool {
 				continue
 			}
 			switch w.Reason {
-			case "ImagePullBackOff", "ErrImagePull", "RegistryUnavailable":
+			case reasonImagePullBackOff, "ErrImagePull", "RegistryUnavailable":
 				return true
 			}
 		}
@@ -65,6 +65,9 @@ func podSchedulingStalled(pods []corev1.Pod, threshold time.Duration) bool {
 // running over deadline — Kubernetes will mark it Failed soon, but we
 // want the more-specific reason now). When activeDeadlineSeconds is
 // unset, returns false unconditionally.
+// reasonImagePullBackOff is the kubelet reason for a pod that cannot pull.
+const reasonImagePullBackOff = "ImagePullBackOff"
+
 func jobPastDeadline(job *batchv1.Job) bool {
 	if job == nil || job.Spec.ActiveDeadlineSeconds == nil {
 		return false
@@ -77,4 +80,23 @@ func jobPastDeadline(job *batchv1.Job) bool {
 	}
 	deadline := job.Status.StartTime.Add(time.Duration(*job.Spec.ActiveDeadlineSeconds) * time.Second)
 	return time.Now().After(deadline)
+}
+
+// jobRunningLong reports whether a still-running Job has been going longer
+// than threshold.
+//
+// This is the observation half of a deadline: it names a migration that may be
+// wedged — blocked on a lock, waiting on a table rewrite — without terminating
+// anything, so it is safe to apply to every release regardless of whether an
+// activeDeadlineSeconds was set. Terminating is the operator's decision;
+// noticing should not be.
+func jobRunningLong(job *batchv1.Job, threshold time.Duration) bool {
+	if job == nil || job.Status.StartTime == nil {
+		return false
+	}
+	if isJobComplete(job) || isJobFailed(job) {
+		return false
+	}
+
+	return time.Since(job.Status.StartTime.Time) > threshold
 }

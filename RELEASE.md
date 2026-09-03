@@ -39,6 +39,58 @@ A non-zero exit from either command means the image is **not** a genuine release
 - **Minor** — additive backward-compatible changes: new optional CRD fields, new conditions/reasons, new metrics. Existing MigraineRelease objects must continue to reconcile without operator-side intervention.
 - **Major** — breaking changes (CRD storage version bump, removed fields, changed defaults). A conversion path from the previous major is required; the previous major's served versions must be retained for at least one minor.
 
+## v1.6.0
+
+### Upgrading from v1.5.x
+
+Additive on the API — new optional CRD fields, new condition reasons, new
+metrics — so existing MigraineRelease objects reconcile without intervention.
+Two changes need a decision before you upgrade, and one needs one before you
+roll back.
+
+**Deleting a release now waits for its migration.** Releases carry the
+finalizer `migraine.gorangers.dev/migration-protection`. While a migration is
+in flight, `kubectl delete migrainerelease` is accepted but does not complete:
+the object stays with `Ready=False`, reason `DeletionPending`, and the Job is
+left running. This is the point of the change — the Job carries an
+ownerReference, so the delete used to cascade into it and kill migraine
+mid-apply. A wedged migration is released with
+`kubectl annotate migrainerelease <name> migraine.gorangers.dev/force-delete=true`.
+
+**Rolling back to v1.5.x leaves undeletable objects.** The finalizer is added
+by this version and removed by this version. An older operator does not know
+about it and will not take it off, and the force-delete annotation does nothing
+there. If you downgrade with releases already reconciled by v1.6.0, strip the
+finalizer by hand before or after:
+
+```bash
+kubectl patch migrainerelease <name> --type=json \
+  -p '[{"op":"remove","path":"/metadata/finalizers"}]'
+```
+
+**The metrics endpoint moved from :8443 to :8080.** The manager has always
+served plain HTTP there — it never enabled SecureServing — while the manifests
+described HTTPS on :8443 with a Service port named `https`. Anything scraping
+`https://…:8443` was already failing; anything scraping `http://…:8443` needs
+its port updated, and a hand-written ServiceMonitor needs the port name changed
+from `https` to `metrics`. `config/prometheus/monitor_tls_patch.yaml` and
+`config/default/cert_metrics_manager_patch.yaml` are removed, both belonging to
+the mode this operator does not run.
+
+**Manager resources changed.** `limits.memory` 128Mi → 512Mi, the CPU limit is
+removed, requests become 50m/128Mi. Measured rather than scaffolded: resident
+memory passes 128Mi at 500 releases, so the old limit was an OOMKill at a
+release count the operator is meant to hold. See [`docs/capacity.md`](docs/capacity.md).
+
+### A note on the version number
+
+The semver rules above put "changed defaults" under major. The defaults that
+changed here — metrics port, manager resources — are deployment manifests, not
+the API contract: no CRD version was added or dropped, no field removed, and
+every existing object reconciles unchanged. That is why this is a minor. If
+your read of the rule is stricter, the number is the thing to argue with, not
+the content.
+
 ## v1.3.0
 
 ### Upgrading from v1.2.x

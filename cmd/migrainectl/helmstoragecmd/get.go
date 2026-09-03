@@ -12,6 +12,9 @@ import (
 	hs "github.com/thegorangers/migraine-operator/internal/helmstorage"
 )
 
+// manifestKey is both the --output selector and the key it prints under.
+const manifestKey = "manifest"
+
 func newGetCmd() *cobra.Command {
 	var namespace, output string
 	var revision int32
@@ -47,13 +50,13 @@ func newGetCmd() *cobra.Command {
 				return err
 			}
 			switch output {
-			case "manifest":
+			case manifestKey:
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), rel.Manifest)
 			case "yaml":
-				b, _ := yaml.Marshal(map[string]any{"manifest": rel.Manifest})
+				b, _ := yaml.Marshal(map[string]any{manifestKey: rel.Manifest})
 				_, _ = cmd.OutOrStdout().Write(b)
 			default: // json
-				b, _ := json.MarshalIndent(map[string]any{"manifest": rel.Manifest}, "", "  ")
+				b, _ := json.MarshalIndent(map[string]any{manifestKey: rel.Manifest}, "", "  ")
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 			}
 			return nil

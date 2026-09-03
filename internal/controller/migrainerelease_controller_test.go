@@ -402,8 +402,10 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-tagfrom-missing", Namespace: "default"}}
 
 	result, err := r.Reconcile(context.Background(), req)
-	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0, "should requeue to retry")
+	// An unresolvable tag reaches the workqueue as an error so the rate
+	// limiter backs the retries off, instead of a fixed 10s poll forever.
+	require.Error(t, err)
+	assert.Zero(t, result.RequeueAfter, "the returned error carries the backoff")
 
 	// Verify status is Failed
 	var updated migrav1alpha1.MigraineRelease
@@ -861,7 +863,9 @@ func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0, "should requeue")
+	// Not a failure to retry: CI has not written the key yet, and the
+	// ConfigMap watch wakes this release when it does.
+	assert.Zero(t, result.RequeueAfter, "the ConfigMap watch is what resumes this")
 
 	// Verify status is Failed with correct message.
 	var updated migrav1alpha1.MigraineRelease
@@ -929,7 +933,9 @@ func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
-	assert.True(t, result.RequeueAfter > 0, "should requeue")
+	// Not a failure to retry: CI has not written the key yet, and the
+	// ConfigMap watch wakes this release when it does.
+	assert.Zero(t, result.RequeueAfter, "the ConfigMap watch is what resumes this")
 
 	// Verify status is Failed with correct message.
 	var updated migrav1alpha1.MigraineRelease
