@@ -224,11 +224,19 @@ only pods in namespaces labelled `metrics: enabled` — the same control an
 ordinary service would use. The metrics themselves carry namespaces, release
 names, phases and durations; no secrets.
 
-Two caveats worth checking against your cluster. A CNI that does not enforce
-NetworkPolicy leaves the endpoint open to every pod. And if your organisation
-requires encryption in transit regardless of content, put the operator behind a
-service mesh rather than giving it a certificate to manage — the operator does
-not terminate TLS on this port and is not meant to.
+Two caveats, and both are properties of the cluster rather than of the
+operator, so check them where you deploy.
+
+**NetworkPolicy is only enforced if your CNI implements it.** flannel on its
+own does not — the objects are accepted by the API server and quietly do
+nothing. Calico, Cilium, Antrea and Canal do. If yours does not, the metrics
+port is reachable from any pod in the cluster, and the NetworkPolicy shipped
+here is decoration.
+
+**Encryption in transit comes from a mesh, not from this operator.** It does not
+terminate TLS on this port and is not meant to; a mesh gives mTLS transparently
+provided both ends are actually in it. Note that sidecar injection being
+available is not the same as being enabled on the namespace in question.
 
 `config/default` binds it to `:8080` and exposes it as the `metrics` port of
 `controller-manager-metrics-service`. To read it by hand:

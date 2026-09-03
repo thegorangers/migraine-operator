@@ -86,9 +86,61 @@ cannot find the webhook configurations that only exist in a real deployment.
 That is a property of the bench, not of the operator — do not read it as a
 crash.
 
+## API-server load and reconcile latency
+
+Measured on the same bench, with 500 MigraineReleases all in `Running` — every
+one of them holding a live Job, which is the worst case:
+
+| | |
+|---|---|
+| Reconciles | 86.7/s — 0.173 per release per second |
+| API requests | 86.7/s — one per reconcile |
+| Mean reconcile | 12.2 ms |
+
+Two things are worth reading off that table.
+
+**One request per reconcile.** The informer caches absorb the reads; what
+reaches the API server is essentially the status write. Adding watches costs
+memory (above), not request volume.
+
+**0.173/s per release, not 0.10.** The 10-second requeue alone would give 0.10.
+The rest is the Job watch: every status update on a Job enqueues its release.
+So the timer is not the dominant term — Job churn is.
+
+That worst case does not describe a fleet at rest. A release that has finished
+migrating returns no requeue at all — the reconciler's no-op branch exits with
+an empty `ctrl.Result`, pinned by a unit test — so it costs nothing until
+something changes. A mixed population of 300 `Running` and 200 `Applied`
+measured 60.5 reconciles/s, about 8.5/s more than the 300 alone would explain;
+that residual is the bench rather than the shape, because the Jobs of the
+"applied" releases were still churning through image-pull failures and waking
+their owners. Read it as an upper bound on an idle release, not a floor.
+
+Nothing here is close to a limit: a kube-apiserver serves this without
+noticing, and 87 requests per second from one controller is unremarkable. The
+number that would matter is concurrent migrations, not total releases.
+
+## Metric cardinality
+
+At 500 releases the operator exports 2,500 series — five per release, since
+only `phase` (four values) and `running_seconds` exist before a migration
+finishes. The worst case per release, once one has both succeeded and failed at
+least once:
+
+| Metric | Series |
+|---|---|
+| `phase` | 4 |
+| `migration_running_seconds` | 1 |
+| `migration_total` | 2 |
+| `migration_duration_seconds` | 24 |
+| **Total** | **31** |
+
+That is 15,500 series at 500 releases and 155,000 at 5,000 — comfortable for a
+Prometheus of any size. The `duration` histogram dominates: nine buckets plus
+`+Inf`, `_sum` and `_count`, doubled across the two results. Trim its buckets
+first if cardinality ever becomes a concern.
+
 ## What is still not measured
 
-Reconcile latency and API-server load under a large release count. The
-reconciler requeues every 10 seconds regardless of whether anything changed, so
-request volume is linear in the number of releases; the point at which that
-becomes visible to the API server has not been established.
+Behaviour with several thousand releases. Everything above is linear in the
+measured range, but nothing was run past 500.
