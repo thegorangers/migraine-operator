@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Archived catalogues can be bounded by age, not just by count.**
+  `spec.catalogueTTLSeconds` evicts archives older than the given age. It
+  closes a gap `historyLimit` cannot: the count limit only trips when a new
+  archive arrives, so a service that stops deploying keeps whatever it had
+  indefinitely.
+
+  Unset by default, deliberately — a default would silently discard the down
+  migrations of a service that deploys rarely, and the first anyone would learn
+  of it is a rollback with nothing to read. The two bounds are independent:
+  whichever would remove an archive first does.
+
+  The archive matching `status.migrationsHash` is exempt from both. It is the
+  down migrations for the schema in the database right now, and after a
+  rollback it is often the oldest object in the set.
+
+  The `ownerReference` on the release was already there and is unchanged:
+  deleting a release collects its archives. It bounds nothing while the release
+  is alive, which is what these two limits are for.
+
 ### Fixed
 
 - **The metrics manifests described a service the operator does not run.** The

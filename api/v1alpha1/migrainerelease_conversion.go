@@ -52,6 +52,7 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 		JobResources:               src.JobResources.DeepCopy(),
 		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
+		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
 	}
 }
 
@@ -68,6 +69,7 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 		JobResources:               src.JobResources.DeepCopy(),
 		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
+		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
 	}
 }
 

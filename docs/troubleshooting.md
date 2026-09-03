@@ -56,6 +56,46 @@ only for a migration whose duration you know, and treat the resulting
 `MigrationTimeout` as a partial apply: check `migraine_revisions` before
 retrying.
 
+## Archived catalogues, and how they are bounded
+
+A rollback needs the `.down.sql` of the version being rolled back *from*, and
+that file is not in the artifact being deployed — the current catalogue has
+already moved on. So each apply archives the catalogue it ran as a ConfigMap
+named after the release and the content hash, in the release's namespace.
+
+Three things bound their growth, and they are worth telling apart because two
+of them cannot help while a release is alive.
+
+**An ownerReference on the release.** Deleting a MigraineRelease removes its
+archives through garbage collection. This bounds nothing while the release
+exists. Note that adding a second owner would *delay* collection rather than
+speed it up: Kubernetes removes a dependent once all of its owners are gone.
+
+**`spec.historyLimit`** keeps the newest N archives per release, three by
+default, `0` to disable archiving entirely. It only trips when a new archive
+arrives, so a service that stops deploying keeps whatever it had, forever.
+
+**`spec.catalogueTTLSeconds`** closes exactly that gap by bounding archives by
+age as well:
+
+```yaml
+spec:
+  historyLimit: 5
+  catalogueTTLSeconds: 2592000   # 30 days
+```
+
+The two are independent — whichever would remove an archive first does.
+
+It is unset by default on purpose. A default TTL would silently discard the
+down migrations of a service that simply deploys rarely, and the first anyone
+would learn of it is a rollback with nothing to read.
+
+**One archive is never evicted by either bound**: the one matching
+`status.migrationsHash`, the catalogue applied to the database right now. After
+a rollback it is often the oldest object of the set, and dropping it would
+remove the history for exactly the version currently in the schema. It is not
+history, it is the rollback path.
+
 ## Deleting a release while a migration is running
 
 The migration Job carries an ownerReference back to its MigraineRelease, so

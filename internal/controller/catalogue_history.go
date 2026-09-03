@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -108,7 +109,12 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	}
 
 	keep := archives.Items
-	if len(keep) <= limit {
+	ttl := catalogueTTL(release)
+
+	// Two independent bounds, so the cheap early exit only applies when
+	// neither can bite: without a TTL, an archive count within the limit means
+	// nothing to evict.
+	if ttl == 0 && len(keep) <= limit {
 		return nil
 	}
 
@@ -123,12 +129,18 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	for i := range keep {
 		item := &keep[i]
 
+		// The catalogue matching what is applied right now is the down
+		// migrations for the schema in the database. Neither bound touches it.
 		if item.Labels[labelHash] == hashLabelValue(protected) {
 			continue
 		}
 
+		overTTL := ttl > 0 && time.Since(item.CreationTimestamp.Time) > ttl
+
 		kept++
-		if kept <= limit {
+		overCount := kept > limit
+
+		if !overTTL && !overCount {
 			continue
 		}
 
@@ -138,6 +150,16 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	}
 
 	return nil
+}
+
+// catalogueTTL is how long an archive may live regardless of how few there
+// are. Zero means no age bound, which is the default.
+func catalogueTTL(release *migrav1alpha1.MigraineRelease) time.Duration {
+	if release.Spec.CatalogueTTLSeconds == nil {
+		return 0
+	}
+
+	return time.Duration(*release.Spec.CatalogueTTLSeconds) * time.Second
 }
 
 func historyLimit(release *migrav1alpha1.MigraineRelease) int {

@@ -193,6 +193,22 @@ type MigraineReleaseSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	JobActiveDeadlineSeconds *int64 `json:"jobActiveDeadlineSeconds,omitempty"`
+
+	// catalogueTTLSeconds bounds archived catalogues by age as well as by
+	// count. historyLimit alone never trips for a release that stops being
+	// deployed — no new archive arrives, so nothing is evicted and the old
+	// ones stay indefinitely.
+	//
+	// Unset by default, and deliberately so: a default would silently discard
+	// the down migrations of a service that simply deploys rarely, and the
+	// first anyone would learn of it is a rollback with nothing to read.
+	//
+	// The archive matching the currently applied catalogue is never dropped,
+	// whatever its age — it is the rollback path for the schema in the
+	// database, not history.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	CatalogueTTLSeconds *int64 `json:"catalogueTTLSeconds,omitempty"`
 }
 
 // MigraineReleaseStatus defines the observed state of MigraineRelease.
