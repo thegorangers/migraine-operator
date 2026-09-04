@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A post-release check that the published images are actually signed.** The
+  migraine repository has had one; this one did not, so nothing verified after
+  the fact that a release's images carried a signature traceable to the
+  workflow that built them. `release-verify.yml` runs after every successful
+  Release — including release candidates, since an rc is what gets deployed to
+  a cluster for the smoke test — and checks the cosign signature on both the
+  operator and migrainectl images, plus the well-formedness of the SBOM assets.
+
+  It fails when fewer than two SBOMs are attached rather than looping over an
+  empty glob, which is how a verification job quietly stops verifying.
+
+### Fixed
+
+- **Tag names no longer reach a shell uninterpolated in the release-verify
+  workflows.** A git ref may legally contain `;`, `$`, quotes and backticks, so
+  a tag is attacker-controlled input to anyone able to push one, and `${{ }}`
+  inside `run:` is substituted before the shell parses the line. The tag now
+  travels through `env:` and is rejected unless it matches a plain semver
+  shape. The same pattern was present in the migraine repository, which is
+  where this workflow was copied from, and is fixed there too.
+
+
 ### Fixed
 
 - **A release candidate no longer moves `:latest`.** `RELEASE.md` recommends

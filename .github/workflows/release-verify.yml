@@ -1,0 +1,126 @@
+name: Release verify
+
+# Independent post-release check: asserts the images published by release.yml
+# are cosign-signed and that the SBOM assets attached to the GitHub release are
+# well-formed. Modelled on the same workflow in the migraine repository — this
+# one was missing, so nothing checked after the fact that a release's images
+# carried a verifiable signature.
+#
+# Triggered via workflow_run, NOT `release: published`: the release is created
+# with GITHUB_TOKEN, and releases created by GITHUB_TOKEN do not emit `release`
+# events (GitHub's recursion guard). workflow_run fires reliably once the
+# Release workflow finishes.
+#
+# Every use of the tag name below goes through `env:` rather than being
+# interpolated into a script. A git ref may legally contain `;`, `$`, quotes
+# and backticks, so a tag is attacker-controlled input to anyone who can push
+# one, and `${{ ... }}` inside `run:` is substituted before the shell parses
+# the line.
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  verify:
+    # Only verify successful release runs that were triggered by a tag. Release
+    # candidates are included on purpose: an rc is what gets deployed to a
+    # cluster for the smoke test, so its provenance matters as much as a final
+    # release's.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    # Hard cap so a registry that stops answering fails the job instead of
+    # burning a runner for six hours.
+    timeout-minutes: 10
+    steps:
+      - name: Resolve and validate tag
+        id: tags
+        env:
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          # Reject anything that is not a plain semver-ish tag before it
+          # reaches a command line, a registry reference or a filename.
+          if ! printf '%s' "$HEAD_BRANCH" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error::refusing to verify an unexpected tag name"
+            exit 1
+          fi
+          # ko tags images with the v-stripped version (release.yml does
+          # VERSION=${GITHUB_REF_NAME#v}); the GitHub release keeps the v.
+          echo "git_tag=${HEAD_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${HEAD_BRANCH#v}" >> "$GITHUB_OUTPUT"
+
+      # cosign verify pulls the image manifest from GHCR before checking the
+      # Sigstore signature, and GHCR returns 401 on anonymous pulls for these
+      # packages — so log in first with the workflow's GITHUB_TOKEN
+      # (packages:read above).
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+
+      - name: Verify image signatures
+        env:
+          IMAGE_TAG: ${{ steps.tags.outputs.image_tag }}
+          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          # Both images release.yml publishes. Verifying only the operator
+          # would leave migrainectl — which rewrites Helm release storage —
+          # unchecked.
+          for repo in \
+            ghcr.io/thegorangers/migraine-operator \
+            ghcr.io/thegorangers/migrainectl; do
+            echo "Verifying signature: ${repo}:${IMAGE_TAG}"
+            cosign verify \
+              --certificate-identity-regexp "${IDENTITY}" \
+              --certificate-oidc-issuer "${ISSUER}" \
+              "${repo}:${IMAGE_TAG}"
+          done
+
+      # SBOM attestation verification intentionally omitted, matching the
+      # migraine repository: `cosign verify-attestation` against a multi-arch
+      # OCI image index reliably hangs past the timeout, and
+      # --insecure-ignore-tlog does not help (known cosign 2.x issue with image
+      # indexes; sigstore/cosign#2706 and related). The attestations are still
+      # created by release.yml and remain queryable with `cosign tree`. The
+      # signature check above is what proves the image came from this
+      # workflow's OIDC token, which is the provenance guarantee that matters.
+
+      - name: Download SBOM release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TAG: ${{ steps.tags.outputs.git_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          # anchore/sbom-action names its assets after the image and digest
+          # (thegorangers-migraine-operator_sha256_<digest>.spdx.json), so this
+          # matches on the suffix rather than on fixed filenames.
+          gh release download "$GIT_TAG" --repo "$REPO" --pattern '*.spdx.json'
+
+      - name: Validate SBOM well-formedness
+        run: |
+          shopt -s nullglob
+          files=(*.spdx.json)
+          # An empty glob would make the loop below pass without checking
+          # anything — exactly the way a verification job stops verifying.
+          if [ ${#files[@]} -lt 2 ]; then
+            echo "::error::expected an SBOM per published image, found ${#files[@]}"
+            exit 1
+          fi
+          for f in "${files[@]}"; do
+            echo "Validating ${f}"
+            jq -e '.spdxVersion' "${f}" > /dev/null
+            jq -e '.packages | length > 0' "${f}" > /dev/null
+          done
+          echo "Validated ${#files[@]} SBOM assets"
