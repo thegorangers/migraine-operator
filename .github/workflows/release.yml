@@ -71,6 +71,12 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migraine-operator
         run: |
           VERSION=${GITHUB_REF_NAME#v}
+          # A release candidate must not move :latest. RELEASE.md's rc flow
+          # exists so an rc can be smoke-tested in a cluster before the real
+          # tag; that only works if :latest still resolves to the last real
+          # release. Any version containing a hyphen is a prerelease.
+          TAGS="${VERSION}"
+          case "${VERSION}" in *-*) ;; *) TAGS="${VERSION},latest" ;; esac
           # ko prints build logs to stderr and the single published image
           # reference to stdout. For a multi-platform build that stdout ref
           # is the multi-arch INDEX digest — the digest the :VERSION/:latest
@@ -81,7 +87,7 @@ jobs:
           ko build ./cmd/ \
             --bare \
             --platform=linux/amd64,linux/arm64 \
-            --tags="${VERSION},latest" \
+            --tags="${TAGS}" \
             --sbom=spdx \
             --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
             --image-label="org.opencontainers.image.description=K8s operator for migraine database migrations" \
@@ -119,6 +125,12 @@ jobs:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migrainectl
         run: |
           VERSION=${GITHUB_REF_NAME#v}
+          # A release candidate must not move :latest. RELEASE.md's rc flow
+          # exists so an rc can be smoke-tested in a cluster before the real
+          # tag; that only works if :latest still resolves to the last real
+          # release. Any version containing a hyphen is a prerelease.
+          TAGS="${VERSION}"
+          case "${VERSION}" in *-*) ;; *) TAGS="${VERSION},latest" ;; esac
           # Same stdout-capture pattern as the operator build above: the
           # printed ref is the multi-arch index digest that the :VERSION
           # and :latest tags resolve to. Signing that digest avoids the
@@ -126,7 +138,7 @@ jobs:
           ko build ./cmd/migrainectl \
             --bare \
             --platform=linux/amd64,linux/arm64 \
-            --tags="${VERSION},latest" \
+            --tags="${TAGS}" \
             --sbom=spdx \
             --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
             --image-label="org.opencontainers.image.description=migrainectl: out-of-band CLI for Helm release storage rewriting" \
@@ -191,3 +203,6 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: migrainectl_*.tar.gz
+          # Without this an rc is published as the newest release and shows up
+          # as the one to install.
+          prerelease: ${{ contains(github.ref_name, '-') }}

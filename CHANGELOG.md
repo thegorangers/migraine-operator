@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A release candidate no longer moves `:latest`.** `RELEASE.md` recommends
+  cutting an `rcN` tag and smoke-testing that image in a cluster before the
+  real release — but the pipeline tagged every build `${VERSION},latest`, so
+  the rc would have become what `:latest` resolves to for everyone. The rc flow
+  the document recommends could not be used safely.
+
+  Both image builds now add `latest` only when the version has no hyphen, and
+  the GitHub Release is marked `prerelease` for those tags, so an rc does not
+  present itself as the version to install.
+
+
 ## [v1.6.0] - 2026-09-04
 
 ### Added
