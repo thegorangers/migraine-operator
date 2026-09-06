@@ -155,7 +155,7 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
 				Reason:             migrainev1alpha1.ReasonMigrationTagEmpty,
-				Message:            "migrationTag is empty — ensure changelog.yml has version and CI sets migrationTag in ConfigMap",
+				Message:            "migrationTag is empty — ensure migrations/VERSION exists and CI sets migrationTag in the ConfigMap",
 				ObservedGeneration: release.Generation,
 			})
 		})
