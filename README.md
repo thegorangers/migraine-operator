@@ -1,5 +1,7 @@
 # migraine-operator
 
+**English** · [Русский](README.ru.md)
+
 Kubernetes operator that applies database migrations as part of a deploy, and
 can undo them when you deploy backwards.
 
