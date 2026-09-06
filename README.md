@@ -19,8 +19,8 @@ the deployment. That works until the day you need one of these:
 `0007_add_orders`, you need `0007_add_orders.down.sql` — and it arrived in the
 release you are rolling back *from*, not the one you are rolling back *to*. The
 artifact being deployed cannot contain it. The operator archives each catalogue
-it applies and mounts it back on every run, so the down migration is there when
-it is needed.
+it applies and mounts the archive back into the next run, so the down migration
+is there when it is needed.
 
 **A migration must not be interrupted.** Deleting a release used to
 cascade-delete its Job through the owner reference, killing migraine
@@ -72,12 +72,16 @@ and no separate CRD.
 
 **Rollback by deploying the old tag.** No `migrate down 3`, no counting
 versions. Deploy `v0.0.1` over `v0.0.2` and everything recorded under a newer
-tag is undone, in reverse order, each in the same transaction as its own
-bookkeeping.
+tag is undone, in reverse order. A down migration that can run in a transaction
+commits together with its own bookkeeping; one that cannot — `DROP INDEX
+CONCURRENTLY` — is required to be idempotent instead, which `migraine lint`
+enforces, so a failure between the two halves is replayable rather than a
+dead end.
 
 **Down migrations that survive the release that removed them.** Every applied
 catalogue is archived into a ConfigMap keyed by content hash, owned by the
-release, and mounted extracted at `/work/history`. `spec.historyLimit` bounds
+release, and mounted — extracted by an init container — at `/work/history`
+whenever an archive exists. `spec.historyLimit` bounds
 the set by count, `spec.catalogueTTLSeconds` by age; the archive matching what
 is actually in the database is exempt from both, because after a rollback it is
 often the oldest one and dropping it would throw away the history for the schema
@@ -86,7 +90,10 @@ you are running.
 **A migration file that changed under you stops the deploy.** From migraine
 1.4.0 the CLI verifies the migration directory against `changelog.yml` before
 applying and refuses when a recorded hash no longer matches its file — the one
-state that is always a mistake. Nothing rewrites the changelog in the pod.
+state that is always a mistake. Nothing rewrites the changelog in the pod. This
+is a property of the CLI image, not of the operator: on an older `migraineImage`
+you get the older behaviour, where phase 1 reconciled the directory into the
+changelog instead.
 
 **Migrations that are not evicted first.** Migration containers request CPU and
 memory, so they are not `BestEffort`, and they are accepted by namespaces whose
@@ -308,7 +315,7 @@ leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 | `source.configMapRef` | ConfigMap holding the migration directory (tar + base64, uploaded by CI) |
 | `source.image` + `source.path` | Alternative: copy the directory out of the application image |
 | `dsn.secretRef` | Secret holding the database connection string |
-| `migraineImage` | migraine CLI image. Part of the Job's identity, so upgrading it re-runs rather than adopting the old Job |
+| `migraineImage` | migraine CLI image, default `ghcr.io/thegorangers/migraine:alpine` — a floating tag, so the CLI version follows migraine's releases unless you pin it. Part of the Job's identity, so changing it re-runs rather than adopting the old Job |
 | `imagePullSecrets` | Registry credentials |
 | `historyLimit` | How many archived catalogues to keep, default 3. `0` disables archiving — and with it, rollbacks that need a file the current release does not carry |
 | `catalogueTTLSeconds` | Evict archives older than this. Unset by default: a default would silently discard the down migrations of a service that deploys rarely |
@@ -369,8 +376,8 @@ check `status.archiveError` and `spec.historyLimit`.
 
 ### Prerequisites
 
-- Go 1.24+
-- kubebuilder v4.13+
+- Go 1.25+ (see `go.mod`)
+- kubebuilder v4.x
 - Access to a Kubernetes cluster
 
 ### Build and test
