@@ -1,26 +1,142 @@
 # migraine-operator
 
-K8s operator for atomic, GitOps-native database migrations. Runs [migraine](https://github.com/thegorangers/migraine) CLI via Jobs, tracks migration status in CRD, and integrates with Flux/ArgoCD health checks.
+Kubernetes operator that applies database migrations as part of a deploy, and
+can undo them when you deploy backwards.
+
+It runs the [migraine](https://github.com/thegorangers/migraine) CLI in a Job,
+reports the result as a standard Kubernetes condition — so Flux and ArgoCD wait
+for it like any other resource — and keeps the migration files of the version it
+applied, which is what makes a rollback possible at all.
+
+PostgreSQL only, matching migraine itself.
+
+## Why an operator, and not a Job
+
+The usual way to migrate in Kubernetes is a `Job` or an `initContainer` beside
+the deployment. That works until the day you need one of these:
+
+**Rolling back needs a file the new release does not have.** To undo
+`0007_add_orders`, you need `0007_add_orders.down.sql` — and it arrived in the
+release you are rolling back *from*, not the one you are rolling back *to*. The
+artifact being deployed cannot contain it. The operator archives each catalogue
+it applies and mounts it back on every run, so the down migration is there when
+it is needed.
+
+**A migration must not be interrupted.** Deleting a release used to
+cascade-delete its Job through the owner reference, killing migraine
+mid-apply. A release now carries a finalizer while a migration is in flight:
+the delete is held, the release reports `DeletionPending`, and the finalizer
+comes off by itself once the Job is terminal.
+
+**A retry has to actually re-run.** Job names are derived from the deploy's
+identity, so a re-run of an old pipeline — the ordinary way a rollback is
+triggered — produces a fresh Job instead of adopting the completed one and
+declaring success.
+
+**The deploy has to wait for the truth.** `status.conditions[Ready]` is a plain
+`metav1.Condition`, which Flux kstatus and ArgoCD 2.6+ read natively. No custom
+health check, no sleep, no "the migration probably finished by now".
 
 ## How it works
 
-1. Define a `MigraineRelease` resource with `tagFrom`, `migrationTagFrom`, and (recommended) `deployIdFrom` pointing to a ConfigMap
-2. CI deploy job updates the ConfigMap with the new image tag, migration tag (from `changelog.yml`), and a per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`)
-3. Operator detects ConfigMap change, creates a Job: `migraine apply --tag <migrationTag>`. Job name hash includes `deployId` so CI retries produce unique Jobs (see [Rollback-retry safety](#rollback-retry-safety))
-4. CLI applies forward migrations (up) or rollback (down) based on the tag vs DB state
-5. Status conditions report success/failure — Flux kstatus and ArgoCD health checks react accordingly
+```mermaid
+flowchart LR
+    CI["CI deploy job"] -->|writes tag, migrationTag, deployId| CM["ConfigMap"]
+    CI -->|uploads migrations/| SRC["migrations ConfigMap"]
+    CM --> OP["migraine-operator"]
+    SRC --> OP
+    OP -->|archives the catalogue| ARC["catalogue archive<br/>(ConfigMap, owned by the release)"]
+    OP -->|creates| JOB["Job: migraine apply --tag"]
+    ARC -->|mounted at /work/history| JOB
+    JOB -->|up or down, decided from DB state| DB[("PostgreSQL")]
+    JOB --> ST["status.conditions[Ready]"]
+    ST --> GITOPS["Flux / ArgoCD"]
+```
 
-### Forward deploy
-CI sets `migrationTag=v0.0.2` → operator creates Job → CLI applies new `.up.sql`, stores `.down.sql` in DB
+1. You declare a `MigraineRelease` pointing at the ConfigMaps CI writes.
+2. CI's deploy job writes the image tag, the migration tag and a per-deploy
+   nonce, and uploads the migration directory.
+3. The operator notices the change, archives the catalogue it can see, and
+   creates a Job running `migraine apply --tag <migrationTag>`.
+4. migraine decides the direction from the database, not from a flag: if the
+   database holds revisions newer than the target tag, it rolls them back;
+   otherwise it applies what is pending.
+5. The Job's outcome becomes the release's phase and `Ready` condition.
 
-### Rollback
-CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sql` from DB → executes rollback → soft-deletes revisions
+The operator never decides forward-or-backward itself. It supplies the data —
+the current catalogue, the archived ones, the tag — and lets the tool that can
+read the database decide. That split is why a rollback needs no special command
+and no separate CRD.
 
-### Rollback-retry safety
+## What you get
 
-When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
+**Rollback by deploying the old tag.** No `migrate down 3`, no counting
+versions. Deploy `v0.0.1` over `v0.0.2` and everything recorded under a newer
+tag is undone, in reverse order, each in the same transaction as its own
+bookkeeping.
 
-`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key is missing, the operator falls back to the pre-v0.8.4 behavior.
+**Down migrations that survive the release that removed them.** Every applied
+catalogue is archived into a ConfigMap keyed by content hash, owned by the
+release, and mounted extracted at `/work/history`. `spec.historyLimit` bounds
+the set by count, `spec.catalogueTTLSeconds` by age; the archive matching what
+is actually in the database is exempt from both, because after a rollback it is
+often the oldest one and dropping it would throw away the history for the schema
+you are running.
+
+**A migration file that changed under you stops the deploy.** From migraine
+1.4.0 the CLI verifies the migration directory against `changelog.yml` before
+applying and refuses when a recorded hash no longer matches its file — the one
+state that is always a mistake. Nothing rewrites the changelog in the pod.
+
+**Migrations that are not evicted first.** Migration containers request CPU and
+memory, so they are not `BestEffort`, and they are accepted by namespaces whose
+`ResourceQuota` mandates requests. `spec.jobResources` overrides per quantity,
+so setting only a limit does not silently drop the defaults. The defaults carry
+no limits on purpose: a limit here can only turn a large migration into an
+OOMKill partway through.
+
+**A wedged migration you can still get rid of.** If a migration is stuck on a
+lock, the finalizer would make the release undeletable, so
+`migraine.gorangers.dev/force-delete=true` releases the hold — the literal
+string only, so a typo fails closed.
+
+## How it compares
+
+Honest framing: this operator exists because the fleet it was written for
+deploys PostgreSQL services from GitLab CI into Flux-managed clusters, and
+wanted rollback to be "deploy the previous tag". If your constraints differ, one
+of the alternatives below is very likely the better answer. For the CLI-level
+comparison — drivers, schema languages, linting — see
+[migraine's comparison doc](https://github.com/thegorangers/migraine/blob/master/docs/comparison.md),
+which is more thorough and equally biased.
+
+| | migraine-operator | Atlas Operator | SchemaHero | Flyway / Liquibase / golang-migrate as a Job |
+|---|---|---|---|---|
+| Model | Versioned SQL, applied by tag | Versioned (`AtlasMigration`) **and** declarative (`AtlasSchema`) | Declarative table definitions | Versioned SQL |
+| Databases | PostgreSQL | 12+ engines | Several engines | Many (JDBC / driver-dependent) |
+| Rollback | Deploy the older tag; down migrations read from the archived catalogue | Not a rollback model — you roll forward, or apply a new desired state | Roll forward by changing the desired state | Manual, if the tool supports down at all |
+| Where migrations come from | ConfigMap uploaded by CI, or copied out of the app image | ConfigMap, or a remote directory in Atlas Cloud | CRDs in the cluster | Baked into the image |
+| Integrity of the directory | Per-file hashes in `changelog.yml`, verified before applying | `atlas.sum` over the directory | n/a (no files) | Flyway/Liquibase checksums; none in golang-migrate |
+| In-flight protection | Finalizer holds deletion; force-delete annotation as the escape hatch | — | — | Whatever you write yourself |
+| GitOps health | `status.conditions[Ready]`, read natively by Flux and ArgoCD | Same idea, via its own conditions | Same idea | You write the health check |
+| Hosted service | None | Atlas Cloud (paid tiers) | None | Vendor platforms (paid) |
+
+**Pick the Atlas Operator instead** when you want more than one database engine,
+a declarative "here is the schema I want, compute the diff" workflow, its
+schema-analysis linters, or the approval flows and migration history that Atlas
+Cloud provides. It is the more complete product, and the closest thing to a
+direct comparison.
+
+**Pick SchemaHero** when you want schema as Kubernetes objects and never want to
+write SQL migrations at all.
+
+**Keep your Flyway or Liquibase Job** when it works, your team knows it, and you
+have never needed a rollback that outlives the release that introduced the
+change. That last clause is the whole reason this operator has an archive.
+
+**What this operator does not do:** multiple engines, schema diffing, a UI,
+approval workflows, or drift detection. It applies files, in order, by tag, and
+tells Kubernetes whether that worked.
 
 ## Quick start
 
@@ -38,6 +154,14 @@ That's it. From v1.1 the operator manages its own webhook serving cert + CA bund
 
     make deploy IMG=ghcr.io/thegorangers/migraine-operator:latest
 
+### Create a MigraineRelease
+
+    kubectl apply -f config/samples/migraine_v1alpha1_migrainerelease.yaml
+
+### Check status
+
+    kubectl get migrainereleases
+
 ## CRD versions
 
 The operator currently serves two CRD versions:
@@ -46,14 +170,6 @@ The operator currently serves two CRD versions:
 - `migraine.gorangers.dev/v1alpha1` — still served for back-compat. Reads transparently round-trip through the conversion webhook.
 
 Pin to `v1beta1` in new manifests. Existing v1alpha1 resources keep working without modification.
-
-### Create a MigraineRelease
-
-    kubectl apply -f config/samples/migraine_v1alpha1_migrainerelease.yaml
-
-### Check status
-
-    kubectl get migrainereleases
 
 ## GitOps integration
 
@@ -64,6 +180,14 @@ Works out of the box. Flux kstatus natively reads `status.conditions` — no ext
 ### ArgoCD
 
 ArgoCD 2.6+ automatically reads standard `status.conditions` (`metav1.Condition`). No custom health check needed.
+
+## Rollback-retry safety
+
+When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId | migraineImage)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
+
+`migraineImage` is part of that identity too: without it, upgrading the CLI image is invisible to the controller, which finds a Job with the same name, adopts the failed run made by the previous image and never retries with the new one.
+
+`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key is missing, the operator falls back to the pre-v0.8.4 behavior.
 
 ## Production deployment
 
@@ -76,11 +200,6 @@ server's `StartedChecker`) before the old pod terminates — the webhook
 Service endpoint set covers both pods during the overlap, so admission
 traffic is never refused. Single-replica installs survive most operational
 needs.
-
-The single-replica gap: node drains (cluster autoscaler, k8s patch upgrades)
-reschedule the pod to another node with ~30-60s of webhook unavailability.
-Most MigraineRelease workflows tolerate this — Helm Jobs retry on transient
-admission failures.
 
 ### Opt-in HA (multi-replica + PodDisruptionBudget + anti-affinity)
 
@@ -151,7 +270,7 @@ the active reconciler at any time (via a `coordination.k8s.io/v1` Lease named
   the webhook serving cert. Non-leaders pick up rotated certs via the projected
   Secret mount + `fsnotify` (kubelet refresh ~60s default).
 
-### Troubleshooting
+### HA troubleshooting
 
 **Stale lease after an ungraceful crash.** If the operator was force-killed
 and no replica is taking over, the lease may be held by a dead identity for
@@ -176,56 +295,75 @@ kubectl -n migraine-operator-system delete pod <pod-name>
 (kube-apiserver + etcd) is reachable. If you observe two pods claiming
 leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 
-## CRD Reference
 
-### Spec fields
+## CRD reference
+
+### Spec
 
 | Field | Description |
 |-------|-------------|
-| `tagFrom` | ConfigMap key with image tag (set by CI) |
-| `migrationTagFrom` | ConfigMap key with migration changelog version (for `--tag`). Enables rollback |
-| `deployIdFrom` | ConfigMap key with per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`). Mixed into Job name hash so CI retries produce fresh Jobs. Optional; empty value keeps pre-v0.8.4 hashing |
-| `source.configMapRef` | ConfigMap with migration files (tar+base64, uploaded by CI) |
-| `source.image` + `source.path` | Alternative: copy migrations from app image |
-| `dsn.secretRef` | Secret with database connection string |
-| `migraineImage` | migraine CLI image (default: `ghcr.io/thegorangers/migraine:alpine`) |
+| `tagFrom` | ConfigMap key holding the image tag, written by CI |
+| `migrationTagFrom` | ConfigMap key holding the migration tag — the value `apply --tag` receives. This is what makes rollback possible |
+| `deployIdFrom` | ConfigMap key holding a per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`). Mixed into the Job name so a CI retry produces a fresh Job. Optional; an empty value keeps pre-v0.8.4 hashing |
+| `source.configMapRef` | ConfigMap holding the migration directory (tar + base64, uploaded by CI) |
+| `source.image` + `source.path` | Alternative: copy the directory out of the application image |
+| `dsn.secretRef` | Secret holding the database connection string |
+| `migraineImage` | migraine CLI image. Part of the Job's identity, so upgrading it re-runs rather than adopting the old Job |
 | `imagePullSecrets` | Registry credentials |
+| `historyLimit` | How many archived catalogues to keep, default 3. `0` disables archiving — and with it, rollbacks that need a file the current release does not carry |
+| `catalogueTTLSeconds` | Evict archives older than this. Unset by default: a default would silently discard the down migrations of a service that deploys rarely |
+| `jobResources` | Overrides the migration container's requests/limits, merged per quantity |
+| `jobTTLSecondsAfterFinished` | TTL for finished migration Jobs |
+| `jobActiveDeadlineSeconds` | Wall-clock deadline for a migration Job |
 
-### Status fields
+### Status
 
 | Field | Description |
 |-------|-------------|
 | `phase` | `Pending` → `Running` → `Applied` / `Failed` |
+| `conditions[Ready]` | Standard condition, read by Flux kstatus and ArgoCD |
 | `currentTag` | Last processed image tag |
-| `currentMigrationTag` | Last processed migration tag (for skip-logic) |
-| `migrationsHash` | SHA-256 of last processed migrations ConfigMap |
-| `jobName` | Name of current/last migration Job |
-| `conditions[Ready]` | Standard K8s condition for Flux/ArgoCD health |
-
-See [design doc](https://github.com/thegorangers/migraine/blob/master/docs/plans/2026-03-01-k8s-operator-design.md) for controller reconciliation flow details.
+| `currentMigrationTag` | Last processed migration tag |
+| `migrationsHash` | SHA-256 of the migrations ConfigMap last processed |
+| `jobName` / `observedJobUID` | The migration Job this status describes |
+| `archiveError` | Why the catalogue could not be archived; empty when it could. Archiving is not a precondition for migrating, so the release proceeds either way — which is exactly why this field has to be readable |
 
 ## Troubleshooting
 
 ### MigrationTagEmpty
 
-Phase=Failed, reason `MigrationTagEmpty`: `migrationTagFrom` is configured but the ConfigMap key is missing or empty.
+`phase=Failed`, reason `MigrationTagEmpty`: `migrationTagFrom` is configured, but
+the ConfigMap key is missing or empty.
 
-**Fix:** Ensure `migrations/changelog.yml` has a `version:` field in the service repo, and redeploy.
+**Fix:** the migration tag comes from `migrations/VERSION` in the service
+repository — a single line such as `v0.0.1`. Add it and redeploy. (CI still
+falls back to a legacy `version:` key in `changelog.yml`, but that form is
+deprecated and no service in the fleet uses it.)
 
 ### Stuck in Pending
 
-MigraineRelease stays in Pending phase. This means the operator hasn't created a Job yet — usually because the migrations ConfigMap doesn't exist.
+The operator has not created a Job — usually because the migrations ConfigMap
+does not exist yet.
 
-**Fix:** Run a CI deploy, which uploads the migrations ConfigMap.
+**Fix:** run a CI deploy, which uploads it.
 
 ### Migration Job failed
 
-Check the Job logs:
 ```bash
 kubectl logs -n <namespace> job/<jobname> --all-containers
 ```
 
-Common causes: SQL errors in migration files, database connection issues, permission errors.
+Common causes: SQL errors, an unreachable database, missing privileges — and,
+since migraine 1.4.0, a migration file whose recorded hash no longer matches it.
+That last one is not fixed here: run `migraine fmt` in the repository, read what
+it reports, and redeploy.
+
+### A rollback ran but took its SQL from the database, not the archive
+
+The log line names the source: `source=history` means the archived catalogue was
+read, `source=snapshot` means it fell back to the copy recorded at apply time.
+Both work; a persistent `source=snapshot` means archiving is not doing its job —
+check `status.archiveError` and `spec.historyLimit`.
 
 ## Development
 
@@ -233,7 +371,7 @@ Common causes: SQL errors in migration files, database connection issues, permis
 
 - Go 1.24+
 - kubebuilder v4.13+
-- Access to a K8s cluster
+- Access to a Kubernetes cluster
 
 ### Build and test
 
@@ -243,4 +381,4 @@ Common causes: SQL errors in migration files, database connection issues, permis
 ### Run locally
 
     make install   # Install CRDs
-    make run       # Run controller outside cluster
+    make run       # Run the controller outside the cluster
