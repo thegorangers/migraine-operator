@@ -22,7 +22,7 @@ import (
 // When v1beta1 grows fields v1alpha1 doesn't have, set defaults here.
 func (src *MigraineRelease) ConvertTo(dstRaw conversion.Hub) error {
 	dst := dstRaw.(*v1beta1.MigraineRelease)
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 	dst.Spec = convertSpecToV1Beta1(src.Spec)
 	dst.Status = convertStatusToV1Beta1(src.Status)
 	return nil
@@ -33,7 +33,7 @@ func (src *MigraineRelease) ConvertTo(dstRaw conversion.Hub) error {
 // drop them (lossy down-conversion) or surface a conversion error.
 func (dst *MigraineRelease) ConvertFrom(srcRaw conversion.Hub) error {
 	src := srcRaw.(*v1beta1.MigraineRelease)
-	dst.ObjectMeta = src.ObjectMeta
+	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
 	dst.Spec = convertSpecFromV1Beta1(src.Spec)
 	dst.Status = convertStatusFromV1Beta1(src.Status)
 	return nil
@@ -50,10 +50,10 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 		DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		HistoryLimit:               copyInt32Ptr(src.HistoryLimit),
-		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
+		JobTTLSecondsAfterFinished: copyInt32Ptr(src.JobTTLSecondsAfterFinished),
 		JobResources:               src.JobResources.DeepCopy(),
-		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
-		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
+		JobActiveDeadlineSeconds:   copyInt64Ptr(src.JobActiveDeadlineSeconds),
+		CatalogueTTLSeconds:        copyInt64Ptr(src.CatalogueTTLSeconds),
 	}
 }
 
@@ -68,10 +68,10 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 		DSN:                        DSNSpec{SecretRef: SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		HistoryLimit:               copyInt32Ptr(src.HistoryLimit),
-		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
+		JobTTLSecondsAfterFinished: copyInt32Ptr(src.JobTTLSecondsAfterFinished),
 		JobResources:               src.JobResources.DeepCopy(),
-		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
-		CatalogueTTLSeconds:        src.CatalogueTTLSeconds,
+		JobActiveDeadlineSeconds:   copyInt64Ptr(src.JobActiveDeadlineSeconds),
+		CatalogueTTLSeconds:        copyInt64Ptr(src.CatalogueTTLSeconds),
 	}
 }
 
@@ -157,6 +157,16 @@ func copyStrings(src []string) []string {
 // copyInt32Ptr returns a fresh pointer so conversion does not alias the
 // underlying value between versions.
 func copyInt32Ptr(src *int32) *int32 {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	return &dst
+}
+
+// copyInt64Ptr returns a fresh pointer so conversion does not alias the
+// underlying value between versions.
+func copyInt64Ptr(src *int64) *int64 {
 	if src == nil {
 		return nil
 	}

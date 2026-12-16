@@ -146,7 +146,9 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			Name:        "full",
 			Namespace:   "apps",
 			UID:         types.UID("uid-full"),
+			Labels:      map[string]string{"app": "svc"},
 			Annotations: map[string]string{"deploy": "prod"},
+			Finalizers:  []string{"migraine.example.com/finalizer"},
 		},
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag: "v2.3.4",
@@ -281,6 +283,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			wantAlpha := tc.alpha.DeepCopy()
 			hub := &v1beta1.MigraineRelease{}
 			require.NoError(t, tc.alpha.ConvertTo(hub))
 			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Spec, hub.Spec), "v1beta1 spec mismatch after ConvertTo")
@@ -292,6 +295,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			assert.True(t, equality.Semantic.DeepEqual(tc.alpha.Spec, backToAlpha.Spec), "spec mismatch on alpha->beta->alpha")
 			assert.True(t, equality.Semantic.DeepEqual(tc.alpha.Status, backToAlpha.Status), "status mismatch on alpha->beta->alpha")
 
+			wantBeta := tc.beta.DeepCopy()
 			downToAlpha := &v1alpha1.MigraineRelease{}
 			require.NoError(t, downToAlpha.ConvertFrom(tc.beta))
 			backToBeta := &v1beta1.MigraineRelease{}
@@ -300,7 +304,9 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Status, backToBeta.Status), "status mismatch on beta->alpha->beta")
 
 			assertIndependentPointersAndSlices(t, tc.alpha, hub)
+			assert.True(t, equality.Semantic.DeepEqual(wantAlpha, tc.alpha), "mutating converted v1beta1 leaked into v1alpha1 source")
 			assertIndependentAlphaPointers(t, tc.beta, downToAlpha)
+			assert.True(t, equality.Semantic.DeepEqual(wantBeta, tc.beta), "mutating converted v1alpha1 leaked into v1beta1 source")
 		})
 	}
 }
@@ -308,50 +314,189 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 func assertIndependentPointersAndSlices(t *testing.T, src *v1alpha1.MigraineRelease, dst *v1beta1.MigraineRelease) {
 	t.Helper()
 
+	if src.Labels != nil {
+		orig := src.Labels["app"]
+		dst.Labels["app"] = "mutated"
+		assert.Equal(t, orig, src.Labels["app"], "ObjectMeta.Labels map aliased")
+	}
+	if src.Annotations != nil {
+		orig := src.Annotations["deploy"]
+		dst.Annotations["deploy"] = "mutated"
+		assert.Equal(t, orig, src.Annotations["deploy"], "ObjectMeta.Annotations map aliased")
+	}
+	if src.Finalizers != nil {
+		orig := src.Finalizers[0]
+		dst.Finalizers[0] = "mutated-finalizer"
+		assert.Equal(t, orig, src.Finalizers[0], "ObjectMeta.Finalizers slice aliased")
+	}
 	if src.Spec.HistoryLimit != nil {
 		require.NotNil(t, dst.Spec.HistoryLimit)
 		assert.NotSame(t, src.Spec.HistoryLimit, dst.Spec.HistoryLimit, "HistoryLimit pointer aliased")
+		orig := *src.Spec.HistoryLimit
+		*dst.Spec.HistoryLimit = 99
+		assert.Equal(t, orig, *src.Spec.HistoryLimit, "HistoryLimit value aliased")
+	}
+	if src.Spec.JobTTLSecondsAfterFinished != nil {
+		require.NotNil(t, dst.Spec.JobTTLSecondsAfterFinished)
+		assert.NotSame(t, src.Spec.JobTTLSecondsAfterFinished, dst.Spec.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished pointer aliased")
+		orig := *src.Spec.JobTTLSecondsAfterFinished
+		*dst.Spec.JobTTLSecondsAfterFinished = 99
+		assert.Equal(t, orig, *src.Spec.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished value aliased")
+	}
+	if src.Spec.JobActiveDeadlineSeconds != nil {
+		require.NotNil(t, dst.Spec.JobActiveDeadlineSeconds)
+		assert.NotSame(t, src.Spec.JobActiveDeadlineSeconds, dst.Spec.JobActiveDeadlineSeconds, "JobActiveDeadlineSeconds pointer aliased")
+		orig := *src.Spec.JobActiveDeadlineSeconds
+		*dst.Spec.JobActiveDeadlineSeconds = 99
+		assert.Equal(t, orig, *src.Spec.JobActiveDeadlineSeconds, "JobActiveDeadlineSeconds value aliased")
+	}
+	if src.Spec.CatalogueTTLSeconds != nil {
+		require.NotNil(t, dst.Spec.CatalogueTTLSeconds)
+		assert.NotSame(t, src.Spec.CatalogueTTLSeconds, dst.Spec.CatalogueTTLSeconds, "CatalogueTTLSeconds pointer aliased")
+		orig := *src.Spec.CatalogueTTLSeconds
+		*dst.Spec.CatalogueTTLSeconds = 99
+		assert.Equal(t, orig, *src.Spec.CatalogueTTLSeconds, "CatalogueTTLSeconds value aliased")
 	}
 	if src.Spec.TagFrom != nil {
 		assert.NotSame(t, src.Spec.TagFrom, dst.Spec.TagFrom, "TagFrom pointer aliased")
+		orig := src.Spec.TagFrom.ConfigMapKeyRef.Key
+		dst.Spec.TagFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.TagFrom.ConfigMapKeyRef.Key, "TagFrom value aliased")
 	}
 	if src.Spec.MigrationTagFrom != nil {
 		assert.NotSame(t, src.Spec.MigrationTagFrom, dst.Spec.MigrationTagFrom, "MigrationTagFrom pointer aliased")
+		orig := src.Spec.MigrationTagFrom.ConfigMapKeyRef.Key
+		dst.Spec.MigrationTagFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.MigrationTagFrom.ConfigMapKeyRef.Key, "MigrationTagFrom value aliased")
 	}
 	if src.Spec.DeployIDFrom != nil {
 		assert.NotSame(t, src.Spec.DeployIDFrom, dst.Spec.DeployIDFrom, "DeployIDFrom pointer aliased")
+		orig := src.Spec.DeployIDFrom.ConfigMapKeyRef.Key
+		dst.Spec.DeployIDFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.DeployIDFrom.ConfigMapKeyRef.Key, "DeployIDFrom value aliased")
 	}
 	if src.Spec.Source.ConfigMapRef != nil {
 		assert.NotSame(t, src.Spec.Source.ConfigMapRef, dst.Spec.Source.ConfigMapRef, "Source.ConfigMapRef pointer aliased")
+		orig := src.Spec.Source.ConfigMapRef.Name
+		dst.Spec.Source.ConfigMapRef.Name = "mutated"
+		assert.Equal(t, orig, src.Spec.Source.ConfigMapRef.Name, "Source.ConfigMapRef value aliased")
 	}
 	if src.Spec.JobResources != nil {
 		assert.NotSame(t, src.Spec.JobResources, dst.Spec.JobResources, "JobResources pointer aliased")
-		src.Spec.JobResources.Requests[corev1.ResourceMemory] = resource.MustParse("1Gi")
-		assert.Equal(t, resource.MustParse("128Mi"), dst.Spec.JobResources.Requests[corev1.ResourceMemory],
+		orig := src.Spec.JobResources.Requests[corev1.ResourceMemory]
+		dst.Spec.JobResources.Requests[corev1.ResourceMemory] = resource.MustParse("1Gi")
+		assert.Equal(t, orig, src.Spec.JobResources.Requests[corev1.ResourceMemory],
 			"JobResources.Requests map aliased")
 	}
 	if src.Spec.ImagePullSecrets != nil {
+		orig := src.Spec.ImagePullSecrets[0]
 		dst.Spec.ImagePullSecrets[0] = "mutated"
-		assert.Equal(t, src.Spec.ImagePullSecrets[0], "registry-cred-1", "ImagePullSecrets slice aliased")
+		assert.Equal(t, orig, src.Spec.ImagePullSecrets[0], "ImagePullSecrets slice aliased")
 	}
 	if src.Status.LastTransitionTime != nil {
 		assert.NotSame(t, src.Status.LastTransitionTime, dst.Status.LastTransitionTime, "LastTransitionTime pointer aliased")
+		orig := src.Status.LastTransitionTime.Time
+		dst.Status.LastTransitionTime.Time = time.Time{}
+		assert.Equal(t, orig, src.Status.LastTransitionTime.Time, "LastTransitionTime value aliased")
 	}
 	if src.Status.Conditions != nil {
+		orig := src.Status.Conditions[0].Reason
 		dst.Status.Conditions[0].Reason = "Mutated"
-		assert.Equal(t, v1alpha1.ReasonMigrationFailed, src.Status.Conditions[0].Reason, "Conditions slice aliased")
+		assert.Equal(t, orig, src.Status.Conditions[0].Reason, "Conditions slice aliased")
 	}
 }
 
 func assertIndependentAlphaPointers(t *testing.T, src *v1beta1.MigraineRelease, dst *v1alpha1.MigraineRelease) {
 	t.Helper()
 
+	if src.Labels != nil {
+		orig := src.Labels["app"]
+		dst.Labels["app"] = "mutated"
+		assert.Equal(t, orig, src.Labels["app"], "ObjectMeta.Labels map aliased on ConvertFrom")
+	}
+	if src.Annotations != nil {
+		orig := src.Annotations["deploy"]
+		dst.Annotations["deploy"] = "mutated"
+		assert.Equal(t, orig, src.Annotations["deploy"], "ObjectMeta.Annotations map aliased on ConvertFrom")
+	}
+	if src.Finalizers != nil {
+		orig := src.Finalizers[0]
+		dst.Finalizers[0] = "mutated-finalizer"
+		assert.Equal(t, orig, src.Finalizers[0], "ObjectMeta.Finalizers slice aliased on ConvertFrom")
+	}
 	if src.Spec.HistoryLimit != nil {
 		require.NotNil(t, dst.Spec.HistoryLimit)
 		assert.NotSame(t, src.Spec.HistoryLimit, dst.Spec.HistoryLimit, "HistoryLimit pointer aliased on ConvertFrom")
+		orig := *src.Spec.HistoryLimit
+		*dst.Spec.HistoryLimit = 99
+		assert.Equal(t, orig, *src.Spec.HistoryLimit, "HistoryLimit value aliased on ConvertFrom")
+	}
+	if src.Spec.JobTTLSecondsAfterFinished != nil {
+		require.NotNil(t, dst.Spec.JobTTLSecondsAfterFinished)
+		assert.NotSame(t, src.Spec.JobTTLSecondsAfterFinished, dst.Spec.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished pointer aliased on ConvertFrom")
+		orig := *src.Spec.JobTTLSecondsAfterFinished
+		*dst.Spec.JobTTLSecondsAfterFinished = 99
+		assert.Equal(t, orig, *src.Spec.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished value aliased on ConvertFrom")
+	}
+	if src.Spec.JobActiveDeadlineSeconds != nil {
+		require.NotNil(t, dst.Spec.JobActiveDeadlineSeconds)
+		assert.NotSame(t, src.Spec.JobActiveDeadlineSeconds, dst.Spec.JobActiveDeadlineSeconds, "JobActiveDeadlineSeconds pointer aliased on ConvertFrom")
+		orig := *src.Spec.JobActiveDeadlineSeconds
+		*dst.Spec.JobActiveDeadlineSeconds = 99
+		assert.Equal(t, orig, *src.Spec.JobActiveDeadlineSeconds, "JobActiveDeadlineSeconds value aliased on ConvertFrom")
+	}
+	if src.Spec.CatalogueTTLSeconds != nil {
+		require.NotNil(t, dst.Spec.CatalogueTTLSeconds)
+		assert.NotSame(t, src.Spec.CatalogueTTLSeconds, dst.Spec.CatalogueTTLSeconds, "CatalogueTTLSeconds pointer aliased on ConvertFrom")
+		orig := *src.Spec.CatalogueTTLSeconds
+		*dst.Spec.CatalogueTTLSeconds = 99
+		assert.Equal(t, orig, *src.Spec.CatalogueTTLSeconds, "CatalogueTTLSeconds value aliased on ConvertFrom")
+	}
+	if src.Spec.TagFrom != nil {
+		assert.NotSame(t, src.Spec.TagFrom, dst.Spec.TagFrom, "TagFrom pointer aliased on ConvertFrom")
+		orig := src.Spec.TagFrom.ConfigMapKeyRef.Key
+		dst.Spec.TagFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.TagFrom.ConfigMapKeyRef.Key, "TagFrom value aliased on ConvertFrom")
+	}
+	if src.Spec.MigrationTagFrom != nil {
+		assert.NotSame(t, src.Spec.MigrationTagFrom, dst.Spec.MigrationTagFrom, "MigrationTagFrom pointer aliased on ConvertFrom")
+		orig := src.Spec.MigrationTagFrom.ConfigMapKeyRef.Key
+		dst.Spec.MigrationTagFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.MigrationTagFrom.ConfigMapKeyRef.Key, "MigrationTagFrom value aliased on ConvertFrom")
+	}
+	if src.Spec.DeployIDFrom != nil {
+		assert.NotSame(t, src.Spec.DeployIDFrom, dst.Spec.DeployIDFrom, "DeployIDFrom pointer aliased on ConvertFrom")
+		orig := src.Spec.DeployIDFrom.ConfigMapKeyRef.Key
+		dst.Spec.DeployIDFrom.ConfigMapKeyRef.Key = "mutated"
+		assert.Equal(t, orig, src.Spec.DeployIDFrom.ConfigMapKeyRef.Key, "DeployIDFrom value aliased on ConvertFrom")
+	}
+	if src.Spec.Source.ConfigMapRef != nil {
+		assert.NotSame(t, src.Spec.Source.ConfigMapRef, dst.Spec.Source.ConfigMapRef, "Source.ConfigMapRef pointer aliased on ConvertFrom")
+		orig := src.Spec.Source.ConfigMapRef.Name
+		dst.Spec.Source.ConfigMapRef.Name = "mutated"
+		assert.Equal(t, orig, src.Spec.Source.ConfigMapRef.Name, "Source.ConfigMapRef value aliased on ConvertFrom")
+	}
+	if src.Spec.JobResources != nil {
+		assert.NotSame(t, src.Spec.JobResources, dst.Spec.JobResources, "JobResources pointer aliased on ConvertFrom")
+		orig := src.Spec.JobResources.Requests[corev1.ResourceMemory]
+		dst.Spec.JobResources.Requests[corev1.ResourceMemory] = resource.MustParse("1Gi")
+		assert.Equal(t, orig, src.Spec.JobResources.Requests[corev1.ResourceMemory],
+			"JobResources.Requests map aliased on ConvertFrom")
 	}
 	if src.Spec.ImagePullSecrets != nil {
+		orig := src.Spec.ImagePullSecrets[0]
 		dst.Spec.ImagePullSecrets[0] = "mutated-alpha"
-		assert.Equal(t, src.Spec.ImagePullSecrets[0], "registry-cred-1", "ImagePullSecrets slice aliased on ConvertFrom")
+		assert.Equal(t, orig, src.Spec.ImagePullSecrets[0], "ImagePullSecrets slice aliased on ConvertFrom")
+	}
+	if src.Status.LastTransitionTime != nil {
+		assert.NotSame(t, src.Status.LastTransitionTime, dst.Status.LastTransitionTime, "LastTransitionTime pointer aliased on ConvertFrom")
+		orig := src.Status.LastTransitionTime.Time
+		dst.Status.LastTransitionTime.Time = time.Time{}
+		assert.Equal(t, orig, src.Status.LastTransitionTime.Time, "LastTransitionTime value aliased on ConvertFrom")
+	}
+	if src.Status.Conditions != nil {
+		orig := src.Status.Conditions[0].Reason
+		dst.Status.Conditions[0].Reason = "Mutated"
+		assert.Equal(t, orig, src.Status.Conditions[0].Reason, "Conditions slice aliased on ConvertFrom")
 	}
 }
