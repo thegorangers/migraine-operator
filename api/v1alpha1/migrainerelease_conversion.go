@@ -49,6 +49,7 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 		MigraineImage:              src.MigraineImage,
 		DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
+		HistoryLimit:               copyInt32Ptr(src.HistoryLimit),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 		JobResources:               src.JobResources.DeepCopy(),
 		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
@@ -66,6 +67,7 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 		MigraineImage:              src.MigraineImage,
 		DSN:                        DSNSpec{SecretRef: SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
+		HistoryLimit:               copyInt32Ptr(src.HistoryLimit),
 		JobTTLSecondsAfterFinished: src.JobTTLSecondsAfterFinished,
 		JobResources:               src.JobResources.DeepCopy(),
 		JobActiveDeadlineSeconds:   src.JobActiveDeadlineSeconds,
@@ -77,12 +79,13 @@ func convertStatusToV1Beta1(src MigraineReleaseStatus) v1beta1.MigraineReleaseSt
 	return v1beta1.MigraineReleaseStatus{
 		Phase:               v1beta1.MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
-		LastTransitionTime:  src.LastTransitionTime,
+		LastTransitionTime:  src.LastTransitionTime.DeepCopy(),
 		Conditions:          copyConditions(src.Conditions),
 		JobName:             src.JobName,
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
+		ArchiveError:        src.ArchiveError,
 	}
 }
 
@@ -90,12 +93,13 @@ func convertStatusFromV1Beta1(src v1beta1.MigraineReleaseStatus) MigraineRelease
 	return MigraineReleaseStatus{
 		Phase:               MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
-		LastTransitionTime:  src.LastTransitionTime,
+		LastTransitionTime:  src.LastTransitionTime.DeepCopy(),
 		Conditions:          copyConditions(src.Conditions),
 		JobName:             src.JobName,
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
+		ArchiveError:        src.ArchiveError,
 	}
 }
 
@@ -148,6 +152,16 @@ func copyStrings(src []string) []string {
 		return nil
 	}
 	return append([]string(nil), src...)
+}
+
+// copyInt32Ptr returns a fresh pointer so conversion does not alias the
+// underlying value between versions.
+func copyInt32Ptr(src *int32) *int32 {
+	if src == nil {
+		return nil
+	}
+	dst := *src
+	return &dst
 }
 
 // copyConditions deep-copies a Conditions slice. Same rationale as
