@@ -14,40 +14,37 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/conversion"
 
-	v1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
-// ConvertTo converts a v1alpha1 MigraineRelease to the v1beta1 hub version.
-// At v1.0 the schemas are structurally identical, so this is a deep copy.
-// When v1beta1 grows fields v1alpha1 doesn't have, set defaults here.
+// ConvertTo converts a v1alpha1 MigraineRelease to the v1 hub version.
+// Both schemas are structurally identical, so every field round-trips.
 func (src *MigraineRelease) ConvertTo(dstRaw conversion.Hub) error {
-	dst := dstRaw.(*v1beta1.MigraineRelease)
+	dst := dstRaw.(*migrainev1.MigraineRelease)
 	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
-	dst.Spec = convertSpecToV1Beta1(src.Spec)
-	dst.Status = convertStatusToV1Beta1(src.Status)
+	dst.Spec = convertSpecToV1(src.Spec)
+	dst.Status = convertStatusToV1(src.Status)
 	return nil
 }
 
-// ConvertFrom converts from the v1beta1 hub version to v1alpha1.
-// If v1beta1 grows fields v1alpha1 cannot represent, decide here whether to
-// drop them (lossy down-conversion) or surface a conversion error.
+// ConvertFrom converts from the v1 hub version to v1alpha1.
 func (dst *MigraineRelease) ConvertFrom(srcRaw conversion.Hub) error {
-	src := srcRaw.(*v1beta1.MigraineRelease)
+	src := srcRaw.(*migrainev1.MigraineRelease)
 	dst.ObjectMeta = *src.ObjectMeta.DeepCopy()
-	dst.Spec = convertSpecFromV1Beta1(src.Spec)
-	dst.Status = convertStatusFromV1Beta1(src.Status)
+	dst.Spec = convertSpecFromV1(src.Spec)
+	dst.Status = convertStatusFromV1(src.Status)
 	return nil
 }
 
-func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
-	return v1beta1.MigraineReleaseSpec{
+func convertSpecToV1(src MigraineReleaseSpec) migrainev1.MigraineReleaseSpec {
+	return migrainev1.MigraineReleaseSpec{
 		Tag:                        src.Tag,
-		TagFrom:                    convertTagFromToV1Beta1(src.TagFrom),
-		MigrationTagFrom:           convertTagFromToV1Beta1(src.MigrationTagFrom),
-		DeployIDFrom:               convertTagFromToV1Beta1(src.DeployIDFrom),
-		Source:                     convertSourceToV1Beta1(src.Source),
+		TagFrom:                    convertTagFromToV1(src.TagFrom),
+		MigrationTagFrom:           convertTagFromToV1(src.MigrationTagFrom),
+		DeployIDFrom:               convertTagFromToV1(src.DeployIDFrom),
+		Source:                     convertSourceToV1(src.Source),
 		MigraineImage:              src.MigraineImage,
-		DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.DSN.SecretRef)},
+		DSN:                        migrainev1.DSNSpec{SecretRef: migrainev1.SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
 		HistoryLimit:               copyInt32Ptr(src.HistoryLimit),
 		JobTTLSecondsAfterFinished: copyInt32Ptr(src.JobTTLSecondsAfterFinished),
@@ -57,13 +54,13 @@ func convertSpecToV1Beta1(src MigraineReleaseSpec) v1beta1.MigraineReleaseSpec {
 	}
 }
 
-func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec {
+func convertSpecFromV1(src migrainev1.MigraineReleaseSpec) MigraineReleaseSpec {
 	return MigraineReleaseSpec{
 		Tag:                        src.Tag,
-		TagFrom:                    convertTagFromFromV1Beta1(src.TagFrom),
-		MigrationTagFrom:           convertTagFromFromV1Beta1(src.MigrationTagFrom),
-		DeployIDFrom:               convertTagFromFromV1Beta1(src.DeployIDFrom),
-		Source:                     convertSourceFromV1Beta1(src.Source),
+		TagFrom:                    convertTagFromFromV1(src.TagFrom),
+		MigrationTagFrom:           convertTagFromFromV1(src.MigrationTagFrom),
+		DeployIDFrom:               convertTagFromFromV1(src.DeployIDFrom),
+		Source:                     convertSourceFromV1(src.Source),
 		MigraineImage:              src.MigraineImage,
 		DSN:                        DSNSpec{SecretRef: SecretKeyRef(src.DSN.SecretRef)},
 		ImagePullSecrets:           copyStrings(src.ImagePullSecrets),
@@ -75,9 +72,9 @@ func convertSpecFromV1Beta1(src v1beta1.MigraineReleaseSpec) MigraineReleaseSpec
 	}
 }
 
-func convertStatusToV1Beta1(src MigraineReleaseStatus) v1beta1.MigraineReleaseStatus {
-	return v1beta1.MigraineReleaseStatus{
-		Phase:               v1beta1.MigraineReleasePhase(src.Phase),
+func convertStatusToV1(src MigraineReleaseStatus) migrainev1.MigraineReleaseStatus {
+	return migrainev1.MigraineReleaseStatus{
+		Phase:               migrainev1.MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
 		LastTransitionTime:  src.LastTransitionTime.DeepCopy(),
 		Conditions:          copyConditions(src.Conditions),
@@ -85,12 +82,12 @@ func convertStatusToV1Beta1(src MigraineReleaseStatus) v1beta1.MigraineReleaseSt
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
-		Attempt:             convertAttemptToV1Beta1(src.Attempt),
+		Attempt:             convertAttemptToV1(src.Attempt),
 		ArchiveError:        src.ArchiveError,
 	}
 }
 
-func convertStatusFromV1Beta1(src v1beta1.MigraineReleaseStatus) MigraineReleaseStatus {
+func convertStatusFromV1(src migrainev1.MigraineReleaseStatus) MigraineReleaseStatus {
 	return MigraineReleaseStatus{
 		Phase:               MigraineReleasePhase(src.Phase),
 		CurrentTag:          src.CurrentTag,
@@ -100,16 +97,16 @@ func convertStatusFromV1Beta1(src v1beta1.MigraineReleaseStatus) MigraineRelease
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
-		Attempt:             convertAttemptFromV1Beta1(src.Attempt),
+		Attempt:             convertAttemptFromV1(src.Attempt),
 		ArchiveError:        src.ArchiveError,
 	}
 }
 
-func convertAttemptToV1Beta1(src *MigrationAttemptStatus) *v1beta1.MigrationAttemptStatus {
+func convertAttemptToV1(src *MigrationAttemptStatus) *migrainev1.MigrationAttemptStatus {
 	if src == nil {
 		return nil
 	}
-	return &v1beta1.MigrationAttemptStatus{
+	return &migrainev1.MigrationAttemptStatus{
 		Tag:            src.Tag,
 		MigrationTag:   src.MigrationTag,
 		MigrationsHash: src.MigrationsHash,
@@ -120,7 +117,7 @@ func convertAttemptToV1Beta1(src *MigrationAttemptStatus) *v1beta1.MigrationAtte
 	}
 }
 
-func convertAttemptFromV1Beta1(src *v1beta1.MigrationAttemptStatus) *MigrationAttemptStatus {
+func convertAttemptFromV1(src *migrainev1.MigrationAttemptStatus) *MigrationAttemptStatus {
 	if src == nil {
 		return nil
 	}
@@ -135,16 +132,16 @@ func convertAttemptFromV1Beta1(src *v1beta1.MigrationAttemptStatus) *MigrationAt
 	}
 }
 
-func convertTagFromToV1Beta1(src *TagFrom) *v1beta1.TagFrom {
+func convertTagFromToV1(src *TagFrom) *migrainev1.TagFrom {
 	if src == nil {
 		return nil
 	}
-	return &v1beta1.TagFrom{
-		ConfigMapKeyRef: v1beta1.ConfigMapKeyRef(src.ConfigMapKeyRef),
+	return &migrainev1.TagFrom{
+		ConfigMapKeyRef: migrainev1.ConfigMapKeyRef(src.ConfigMapKeyRef),
 	}
 }
 
-func convertTagFromFromV1Beta1(src *v1beta1.TagFrom) *TagFrom {
+func convertTagFromFromV1(src *migrainev1.TagFrom) *TagFrom {
 	if src == nil {
 		return nil
 	}
@@ -153,18 +150,18 @@ func convertTagFromFromV1Beta1(src *v1beta1.TagFrom) *TagFrom {
 	}
 }
 
-func convertSourceToV1Beta1(src SourceSpec) v1beta1.SourceSpec {
-	dst := v1beta1.SourceSpec{
+func convertSourceToV1(src SourceSpec) migrainev1.SourceSpec {
+	dst := migrainev1.SourceSpec{
 		Image: src.Image,
 		Path:  src.Path,
 	}
 	if src.ConfigMapRef != nil {
-		dst.ConfigMapRef = &v1beta1.ConfigMapRef{Name: src.ConfigMapRef.Name}
+		dst.ConfigMapRef = &migrainev1.ConfigMapRef{Name: src.ConfigMapRef.Name}
 	}
 	return dst
 }
 
-func convertSourceFromV1Beta1(src v1beta1.SourceSpec) SourceSpec {
+func convertSourceFromV1(src migrainev1.SourceSpec) SourceSpec {
 	dst := SourceSpec{
 		Image: src.Image,
 		Path:  src.Path,

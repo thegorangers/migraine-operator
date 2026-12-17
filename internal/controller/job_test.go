@@ -14,26 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func newTestRelease() *migrav1alpha1.MigraineRelease {
-	return &migrav1alpha1.MigraineRelease{
+func newTestRelease() *migrav1.MigraineRelease {
+	return &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migrations",
 			Namespace: "production",
 			UID:       "test-uid-123",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.2.0",
-			Source: migrav1alpha1.SourceSpec{
+			Source: migrav1.SourceSpec{
 				Image: "registry.example.com/my-service",
 				Path:  "/migrations",
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{
 					Name: "my-db-creds",
 					Key:  "dsn",
 				},
@@ -85,20 +85,20 @@ func TestBuildMigrationJob_ImageSource(t *testing.T) {
 }
 
 func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cm",
 			Namespace: "default",
 			UID:       "uid-cm",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v2.0.0",
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "my-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 	}
@@ -235,17 +235,17 @@ func TestMigrationJobName_PrefixedWithReleaseName(t *testing.T) {
 func TestJobSecurity_PodAndContainerContexts(t *testing.T) {
 	t.Parallel()
 
-	cases := map[string]func(*migrav1alpha1.MigraineRelease) string{
-		"image source": func(*migrav1alpha1.MigraineRelease) string { return "" },
-		"configmap source": func(r *migrav1alpha1.MigraineRelease) string {
-			r.Spec.Source = migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+	cases := map[string]func(*migrav1.MigraineRelease) string{
+		"image source": func(*migrav1.MigraineRelease) string { return "" },
+		"configmap source": func(r *migrav1.MigraineRelease) string {
+			r.Spec.Source = migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "my-migrations"},
 			}
 			return ""
 		},
-		"configmap source with history": func(r *migrav1alpha1.MigraineRelease) string {
-			r.Spec.Source = migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+		"configmap source with history": func(r *migrav1.MigraineRelease) string {
+			r.Spec.Source = migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "my-migrations"},
 			}
 			return "sha256:abc123"
 		},
@@ -299,8 +299,8 @@ func TestJobSecurity_NoPermissiveChmod(t *testing.T) {
 	t.Parallel()
 
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "my-migrations"},
 	}
 	job := buildMigrationJob(release, "v1.0.0", "test-job", "sha256:abc123")
 
@@ -454,8 +454,8 @@ func TestJobShape_ConfigMapUntarExtractsAtMountRoot(t *testing.T) {
 	require.NoError(t, os.MkdirAll(destDir, 0o775))
 
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "my-migrations"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "my-migrations"},
 	}
 	job := buildMigrationJob(release, "", "test-job", "")
 	script := job.Spec.Template.Spec.InitContainers[0].Command[2]

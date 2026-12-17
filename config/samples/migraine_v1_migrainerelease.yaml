@@ -1,0 +1,15 @@
+apiVersion: migraine.gorangers.dev/v1
+kind: MigraineRelease
+metadata:
+  name: example-migrations-v1
+  namespace: default
+spec:
+  tag: v1.0.0
+  source:
+    image: registry.example.com/my-service
+    path: /migrations
+  migraineImage: ghcr.io/thegorangers/migraine:alpine
+  dsn:
+    secretRef:
+      name: my-service-db
+      key: dsn

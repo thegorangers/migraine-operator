@@ -295,7 +295,7 @@ func assertConversionAndAdmission(port int, caPEM []byte) {
 		"kind":       "ConversionReview",
 		"request": map[string]any{
 			"uid":               "e2e-convert-uid",
-			"desiredAPIVersion": "migraine.gorangers.dev/v1beta1",
+			"desiredAPIVersion": "migraine.gorangers.dev/v1",
 			"objects":           []json.RawMessage{objRaw},
 		},
 	}
@@ -314,25 +314,25 @@ func assertConversionAndAdmission(port int, caPEM []byte) {
 	Expect(convReview.Response.ConvertedObjects).To(HaveLen(1))
 
 	// Exercise the validating admission webhook directly against this replica.
-	betaObj := map[string]any{
-		"apiVersion": "migraine.gorangers.dev/v1beta1",
+	hubObj := map[string]any{
+		"apiVersion": "migraine.gorangers.dev/v1",
 		"kind":       "MigraineRelease",
 		"metadata":   alphaObj["metadata"],
 		"spec":       alphaObj["spec"],
 	}
-	mrRaw, err := json.Marshal(betaObj)
+	mrRaw, err := json.Marshal(hubObj)
 	Expect(err).NotTo(HaveOccurred())
 	admReq := map[string]any{
 		"apiVersion": "admission.k8s.io/v1",
 		"kind":       "AdmissionReview",
 		"request": map[string]any{
 			"uid":       "e2e-adm-uid",
-			"kind":      map[string]string{"group": "migraine.gorangers.dev", "version": "v1beta1", "kind": "MigraineRelease"},
+			"kind":      map[string]string{"group": "migraine.gorangers.dev", "version": "v1", "kind": "MigraineRelease"},
 			"operation": "CREATE",
 			"object":    json.RawMessage(mrRaw),
 		},
 	}
-	admResp := postWebhook(port, "/validate-migraine-gorangers-dev-v1beta1-migrainerelease", admReq, caPEM)
+	admResp := postWebhook(port, "/validate-migraine-gorangers-dev-v1-migrainerelease", admReq, caPEM)
 	var admReview struct {
 		Response struct {
 			Allowed bool `json:"allowed"`

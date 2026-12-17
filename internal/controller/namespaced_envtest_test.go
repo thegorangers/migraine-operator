@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
 )
 
@@ -37,7 +37,7 @@ func TestNamespacedWatchScope(t *testing.T) {
 
 	scheme := runtime.NewScheme()
 	require.NoError(t, clientgoscheme.AddToScheme(scheme))
-	require.NoError(t, migrainev1alpha1.AddToScheme(scheme))
+	require.NoError(t, migrainev1.AddToScheme(scheme))
 
 	admin, err := client.New(cfg, client.Options{Scheme: scheme})
 	require.NoError(t, err)
@@ -53,16 +53,16 @@ func TestNamespacedWatchScope(t *testing.T) {
 		{name: "inside", ns: "watched-ns"},
 		{name: "outside", ns: "unwatched-ns"},
 	} {
-		require.NoError(t, admin.Create(ctx, &migrainev1alpha1.MigraineRelease{
+		require.NoError(t, admin.Create(ctx, &migrainev1.MigraineRelease{
 			ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: tc.ns},
-			Spec: migrainev1alpha1.MigraineReleaseSpec{
+			Spec: migrainev1.MigraineReleaseSpec{
 				Tag: "v1.0.0",
-				Source: migrainev1alpha1.SourceSpec{
+				Source: migrainev1.SourceSpec{
 					Image: "registry.example.com/svc",
 					Path:  "/migrations",
 				},
-				DSN: migrainev1alpha1.DSNSpec{
-					SecretRef: migrainev1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+				DSN: migrainev1.DSNSpec{
+					SecretRef: migrainev1.SecretKeyRef{Name: "db", Key: "dsn"},
 				},
 			},
 		}))
@@ -95,7 +95,7 @@ func TestNamespacedWatchScope(t *testing.T) {
 	key := func(name, ns string) types.NamespacedName { return types.NamespacedName{Name: name, Namespace: ns} }
 
 	require.Eventually(t, func() bool {
-		var rel migrainev1alpha1.MigraineRelease
+		var rel migrainev1.MigraineRelease
 		if err := admin.Get(ctx, key("inside", "watched-ns"), &rel); err != nil {
 			return false
 		}
@@ -104,19 +104,19 @@ func TestNamespacedWatchScope(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		var rel migrainev1alpha1.MigraineRelease
+		var rel migrainev1.MigraineRelease
 		require.NoError(t, admin.Get(ctx, key("outside", "unwatched-ns"), &rel))
 		require.Empty(t, rel.Finalizers, "release outside watch list must not be reconciled")
 		require.Empty(t, rel.Status.Phase, "release outside watch list must not get status updates")
 		time.Sleep(250 * time.Millisecond)
 	}
 
-	var cachedList migrainev1alpha1.MigraineReleaseList
+	var cachedList migrainev1.MigraineReleaseList
 	require.NoError(t, mgr.GetClient().List(ctx, &cachedList))
 	require.Len(t, cachedList.Items, 1)
 	assert.Equal(t, "watched-ns", cachedList.Items[0].Namespace)
 
-	err = mgr.GetClient().Get(ctx, key("outside", "unwatched-ns"), &migrainev1alpha1.MigraineRelease{})
+	err = mgr.GetClient().Get(ctx, key("outside", "unwatched-ns"), &migrainev1.MigraineRelease{})
 	require.Error(t, err, "cache-backed Get must not read releases in unwatched namespaces")
 	assert.Contains(t, err.Error(), "unknown namespace")
 

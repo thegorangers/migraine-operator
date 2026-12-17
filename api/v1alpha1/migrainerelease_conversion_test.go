@@ -23,14 +23,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
+	v1 "github.com/thegorangers/migraine-operator/api/v1"
 	v1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
-	v1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 )
 
-// TestConvert_v1alpha1_To_v1beta1_RoundTrip verifies that converting a
-// v1alpha1 MigraineRelease to v1beta1 and back yields an identical object.
+// TestConvert_v1alpha1_To_V1_RoundTrip verifies that converting a
+// v1alpha1 MigraineRelease to v1 (the conversion hub) and back yields an identical object.
 // At v1.0 the schemas are structurally identical, so round-trip must be lossless.
-func TestConvert_v1alpha1_To_v1beta1_RoundTrip(t *testing.T) {
+func TestConvert_v1alpha1_To_V1_RoundTrip(t *testing.T) {
 	ttl := int32(3600)
 	src := &v1alpha1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "x"},
@@ -67,7 +67,7 @@ func TestConvert_v1alpha1_To_v1beta1_RoundTrip(t *testing.T) {
 		},
 	}
 
-	dst := &v1beta1.MigraineRelease{}
+	dst := &v1.MigraineRelease{}
 	require.NoError(t, src.ConvertTo(dst))
 
 	back := &v1alpha1.MigraineRelease{}
@@ -78,11 +78,11 @@ func TestConvert_v1alpha1_To_v1beta1_RoundTrip(t *testing.T) {
 	assert.Equal(t, src.ObjectMeta, back.ObjectMeta, "metadata must round-trip")
 }
 
-// TestConvert_v1alpha1_To_v1beta1_SliceIndependence verifies that the
-// converted v1beta1 object does NOT alias slice fields with the v1alpha1
+// TestConvert_v1alpha1_To_V1_SliceIndependence verifies that the
+// converted v1 hub object does NOT alias slice fields with the v1alpha1
 // source. Aliasing would silently mutate the source when the API server or
 // admission chain mutates the converted object.
-func TestConvert_v1alpha1_To_v1beta1_SliceIndependence(t *testing.T) {
+func TestConvert_v1alpha1_To_V1_SliceIndependence(t *testing.T) {
 	src := &v1alpha1.MigraineRelease{
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag:              "v1",
@@ -97,7 +97,7 @@ func TestConvert_v1alpha1_To_v1beta1_SliceIndependence(t *testing.T) {
 		},
 	}
 
-	dst := &v1beta1.MigraineRelease{}
+	dst := &v1.MigraineRelease{}
 	require.NoError(t, src.ConvertTo(dst))
 
 	// Mutate the converted object's slices.
@@ -106,15 +106,15 @@ func TestConvert_v1alpha1_To_v1beta1_SliceIndependence(t *testing.T) {
 
 	// Source must be unchanged.
 	assert.Equal(t, "original-pull-secret", src.Spec.ImagePullSecrets[0],
-		"ImagePullSecrets aliased between v1alpha1 and v1beta1")
+		"ImagePullSecrets aliased between v1alpha1 and v1")
 	assert.Equal(t, "Original", src.Status.Conditions[0].Reason,
-		"Conditions aliased between v1alpha1 and v1beta1")
+		"Conditions aliased between v1alpha1 and v1")
 }
 
-// TestConvert_v1alpha1_To_v1beta1_Minimal verifies conversion of a minimal
+// TestConvert_v1alpha1_To_V1_Minimal verifies conversion of a minimal
 // MigraineRelease (only required fields) — guards against nil-pointer issues
 // in optional-field copies.
-func TestConvert_v1alpha1_To_v1beta1_Minimal(t *testing.T) {
+func TestConvert_v1alpha1_To_V1_Minimal(t *testing.T) {
 	src := &v1alpha1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "min", Namespace: "default"},
 		Spec: v1alpha1.MigraineReleaseSpec{
@@ -124,7 +124,7 @@ func TestConvert_v1alpha1_To_v1beta1_Minimal(t *testing.T) {
 		},
 	}
 
-	dst := &v1beta1.MigraineRelease{}
+	dst := &v1.MigraineRelease{}
 	require.NoError(t, src.ConvertTo(dst))
 
 	back := &v1alpha1.MigraineRelease{}
@@ -233,40 +233,40 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 		},
 	}
 
-	betaFromAlpha := func(src *v1alpha1.MigraineRelease) *v1beta1.MigraineRelease {
-		spec := v1beta1.MigraineReleaseSpec{
+	betaFromAlpha := func(src *v1alpha1.MigraineRelease) *v1.MigraineRelease {
+		spec := v1.MigraineReleaseSpec{
 			Tag:           src.Spec.Tag,
 			MigraineImage: src.Spec.MigraineImage,
-			DSN:           v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef(src.Spec.DSN.SecretRef)},
+			DSN:           v1.DSNSpec{SecretRef: v1.SecretKeyRef(src.Spec.DSN.SecretRef)},
 		}
 		if src.Spec.HistoryLimit != nil {
 			spec.HistoryLimit = ptr.To(*src.Spec.HistoryLimit)
 		}
 		if src.Spec.TagFrom != nil {
-			spec.TagFrom = &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef(src.Spec.TagFrom.ConfigMapKeyRef)}
+			spec.TagFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef(src.Spec.TagFrom.ConfigMapKeyRef)}
 		}
 		if src.Spec.MigrationTagFrom != nil {
-			spec.MigrationTagFrom = &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef(src.Spec.MigrationTagFrom.ConfigMapKeyRef)}
+			spec.MigrationTagFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef(src.Spec.MigrationTagFrom.ConfigMapKeyRef)}
 		}
 		if src.Spec.DeployIDFrom != nil {
-			spec.DeployIDFrom = &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef(src.Spec.DeployIDFrom.ConfigMapKeyRef)}
+			spec.DeployIDFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef(src.Spec.DeployIDFrom.ConfigMapKeyRef)}
 		}
-		spec.Source = v1beta1.SourceSpec{
+		spec.Source = v1.SourceSpec{
 			Image: src.Spec.Source.Image,
 			Path:  src.Spec.Source.Path,
 		}
 		if src.Spec.Source.ConfigMapRef != nil {
-			spec.Source.ConfigMapRef = &v1beta1.ConfigMapRef{Name: src.Spec.Source.ConfigMapRef.Name}
+			spec.Source.ConfigMapRef = &v1.ConfigMapRef{Name: src.Spec.Source.ConfigMapRef.Name}
 		}
 		spec.ImagePullSecrets = append([]string(nil), src.Spec.ImagePullSecrets...)
 		spec.JobTTLSecondsAfterFinished = src.Spec.JobTTLSecondsAfterFinished
 		spec.JobResources = src.Spec.JobResources.DeepCopy()
 		spec.JobActiveDeadlineSeconds = src.Spec.JobActiveDeadlineSeconds
 		spec.CatalogueTTLSeconds = src.Spec.CatalogueTTLSeconds
-		var attempt *v1beta1.MigrationAttemptStatus
+		var attempt *v1.MigrationAttemptStatus
 		if src.Status.Attempt != nil {
 			a := src.Status.Attempt
-			attempt = &v1beta1.MigrationAttemptStatus{
+			attempt = &v1.MigrationAttemptStatus{
 				Tag:            a.Tag,
 				MigrationTag:   a.MigrationTag,
 				MigrationsHash: a.MigrationsHash,
@@ -276,11 +276,11 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 				JobUID:         a.JobUID,
 			}
 		}
-		return &v1beta1.MigraineRelease{
+		return &v1.MigraineRelease{
 			ObjectMeta: src.ObjectMeta,
 			Spec:       spec,
-			Status: v1beta1.MigraineReleaseStatus{
-				Phase:               v1beta1.MigraineReleasePhase(src.Status.Phase),
+			Status: v1.MigraineReleaseStatus{
+				Phase:               v1.MigraineReleasePhase(src.Status.Phase),
 				CurrentTag:          src.Status.CurrentTag,
 				LastTransitionTime:  src.Status.LastTransitionTime,
 				Conditions:          append([]metav1.Condition(nil), src.Status.Conditions...),
@@ -297,7 +297,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	tests := []struct {
 		name  string
 		alpha *v1alpha1.MigraineRelease
-		beta  *v1beta1.MigraineRelease
+		beta  *v1.MigraineRelease
 	}{
 		{name: "all fields populated", alpha: fullAlpha, beta: betaFromAlpha(fullAlpha)},
 		{name: "explicit zero history limit", alpha: zeroAlpha, beta: betaFromAlpha(zeroAlpha)},
@@ -307,10 +307,10 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			wantAlpha := tc.alpha.DeepCopy()
-			hub := &v1beta1.MigraineRelease{}
+			hub := &v1.MigraineRelease{}
 			require.NoError(t, tc.alpha.ConvertTo(hub))
-			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Spec, hub.Spec), "v1beta1 spec mismatch after ConvertTo")
-			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Status, hub.Status), "v1beta1 status mismatch after ConvertTo")
+			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Spec, hub.Spec), "v1 hub spec mismatch after ConvertTo")
+			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Status, hub.Status), "v1 hub status mismatch after ConvertTo")
 
 			backToAlpha := &v1alpha1.MigraineRelease{}
 			require.NoError(t, backToAlpha.ConvertFrom(hub))
@@ -321,20 +321,20 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			wantBeta := tc.beta.DeepCopy()
 			downToAlpha := &v1alpha1.MigraineRelease{}
 			require.NoError(t, downToAlpha.ConvertFrom(tc.beta))
-			backToBeta := &v1beta1.MigraineRelease{}
+			backToBeta := &v1.MigraineRelease{}
 			require.NoError(t, downToAlpha.ConvertTo(backToBeta))
 			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Spec, backToBeta.Spec), "spec mismatch on beta->alpha->beta")
 			assert.True(t, equality.Semantic.DeepEqual(tc.beta.Status, backToBeta.Status), "status mismatch on beta->alpha->beta")
 
 			assertIndependentPointersAndSlices(t, tc.alpha, hub)
-			assert.True(t, equality.Semantic.DeepEqual(wantAlpha, tc.alpha), "mutating converted v1beta1 leaked into v1alpha1 source")
+			assert.True(t, equality.Semantic.DeepEqual(wantAlpha, tc.alpha), "mutating converted v1 hub leaked into v1alpha1 source")
 			assertIndependentAlphaPointers(t, tc.beta, downToAlpha)
-			assert.True(t, equality.Semantic.DeepEqual(wantBeta, tc.beta), "mutating converted v1alpha1 leaked into v1beta1 source")
+			assert.True(t, equality.Semantic.DeepEqual(wantBeta, tc.beta), "mutating converted v1alpha1 leaked into v1 hub source")
 		})
 	}
 }
 
-func assertIndependentPointersAndSlices(t *testing.T, src *v1alpha1.MigraineRelease, dst *v1beta1.MigraineRelease) {
+func assertIndependentPointersAndSlices(t *testing.T, src *v1alpha1.MigraineRelease, dst *v1.MigraineRelease) {
 	t.Helper()
 
 	if src.Labels != nil {
@@ -436,7 +436,7 @@ func assertIndependentPointersAndSlices(t *testing.T, src *v1alpha1.MigraineRele
 	}
 }
 
-func assertIndependentAlphaPointers(t *testing.T, src *v1beta1.MigraineRelease, dst *v1alpha1.MigraineRelease) {
+func assertIndependentAlphaPointers(t *testing.T, src *v1.MigraineRelease, dst *v1alpha1.MigraineRelease) {
 	t.Helper()
 
 	if src.Labels != nil {

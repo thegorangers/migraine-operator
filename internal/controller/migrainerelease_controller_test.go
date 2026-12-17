@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,7 +27,7 @@ import (
 func newScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(s)
-	_ = migrav1alpha1.AddToScheme(s)
+	_ = migrav1.AddToScheme(s)
 	_ = batchv1.AddToScheme(s)
 	return s
 }
@@ -68,10 +68,10 @@ func TestReconcile_NewRelease_CreatesJob(t *testing.T) {
 	assert.Contains(t, jobList.Items[0].Name, "test-migrations-migrate-")
 
 	// Verify status was updated.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.NotEmpty(t, updated.Status.JobName)
 }
 
@@ -92,13 +92,13 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 			Namespace: release.Namespace,
 			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
 			Annotations: map[string]string{
-				annotationRunFingerprint: migrationRunFingerprint(migrav1alpha1.MigrationAttemptStatus{
+				annotationRunFingerprint: migrationRunFingerprint(migrav1.MigrationAttemptStatus{
 					Tag:           release.Spec.Tag,
 					MigraineImage: release.Spec.MigraineImage,
 				}),
 			},
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -132,11 +132,11 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 	assert.Equal(t, existingName, jobList.Items[0].Name)
 
 	// Status must track the adopted Job.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{
 		Name: release.Name, Namespace: release.Namespace,
 	}, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, existingName, updated.Status.JobName)
 }
 
@@ -154,8 +154,8 @@ func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
 
 func TestReconcile_TagMatchesCurrent_NoOp(t *testing.T) {
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:      migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:      migrav1.PhaseApplied,
 		CurrentTag: "v1.2.0",
 		JobName:    "test-migrations-migrate-abc",
 	}
@@ -194,10 +194,10 @@ func TestReconcile_TagMatchesCurrent_NoOp(t *testing.T) {
 
 func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:   migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:   migrav1.PhaseRunning,
 		JobName: "test-migrations-migrate-xyz",
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+		Attempt: &migrav1.MigrationAttemptStatus{
 			Tag:           "v1.2.0",
 			MigraineImage: release.Spec.MigraineImage,
 			JobName:       "test-migrations-migrate-xyz",
@@ -246,19 +246,19 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 	assert.Zero(t, result.RequeueAfter, "should not requeue after success")
 
 	// Verify status was updated.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	assert.Equal(t, "v1.2.0", updated.Status.CurrentTag)
 }
 
 func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:   migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:   migrav1.PhaseRunning,
 		JobName: "test-migrations-migrate-fail",
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+		Attempt: &migrav1.MigrationAttemptStatus{
 			Tag:     "v1.2.0",
 			JobName: "test-migrations-migrate-fail",
 		},
@@ -306,10 +306,10 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	assert.Zero(t, result.RequeueAfter, "should not requeue after failure")
 
 	// Verify status was updated.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v1.2.0", updated.Status.Attempt.Tag, "should record failed attempt tag")
 	assert.Empty(t, updated.Status.CurrentTag, "failed run must not populate last-success CurrentTag")
@@ -341,26 +341,26 @@ func TestReconcile_NotFound_NoError(t *testing.T) {
 }
 
 func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-tagfrom",
 			Namespace: "default",
 			UID:       "uid-tagfrom",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "tag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
+			Source: migrav1.SourceSpec{
 				Image: "registry.example.com/svc",
 				Path:  "/migrations",
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "svc-db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "svc-db", Key: "dsn"},
 			},
 		},
 	}
@@ -400,21 +400,21 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 }
 
 func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-tagfrom-missing",
 			Namespace: "default",
 			UID:       "uid-missing",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "nonexistent",
 					Key:  "tag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{Image: "img"},
-			DSN:    migrav1alpha1.DSNSpec{SecretRef: migrav1alpha1.SecretKeyRef{Name: "s", Key: "k"}},
+			Source: migrav1.SourceSpec{Image: "img"},
+			DSN:    migrav1.DSNSpec{SecretRef: migrav1.SecretKeyRef{Name: "s", Key: "k"}},
 		},
 	}
 
@@ -437,27 +437,27 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	assert.Zero(t, result.RequeueAfter, "the returned error carries the backoff")
 
 	// Verify status is Failed
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 }
 
 func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-cm-source",
 			Namespace: "default",
 			UID:       "uid-cm-source",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 	}
@@ -516,24 +516,24 @@ func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
 	// Compute expected hash.
 	expectedHash := hashConfigMapData(migrationsCM.Data)
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-skip",
 			Namespace: "default",
 			UID:       "uid-skip",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
-		Status: migrav1alpha1.MigraineReleaseStatus{
-			Phase:          migrav1alpha1.PhaseApplied,
+		Status: migrav1.MigraineReleaseStatus{
+			Phase:          migrav1.PhaseApplied,
 			CurrentTag:     "v1.0.0",
 			MigrationsHash: expectedHash,
 		},
@@ -572,24 +572,24 @@ func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 		},
 	}
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-rerun",
 			Namespace: "default",
 			UID:       "uid-rerun",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
-		Status: migrav1alpha1.MigraineReleaseStatus{
-			Phase:          migrav1alpha1.PhaseApplied,
+		Status: migrav1.MigraineReleaseStatus{
+			Phase:          migrav1.PhaseApplied,
 			CurrentTag:     "v1.0.0",
 			MigrationsHash: "sha256:old-hash-that-do", // Old hash
 		},
@@ -630,14 +630,14 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 		},
 	}
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseFailed,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseFailed,
 		CurrentTag:     "v1.2.0",
 		JobName:        failedJob.Name,
 		ObservedJobUID: failedJob.UID,
 		Conditions: []metav1.Condition{{
-			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
-			Reason: migrav1alpha1.ReasonMigrationFailed,
+			Type: migrav1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1.ReasonMigrationFailed,
 		}},
 	}
 
@@ -669,14 +669,14 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 // kick a no-op redeploy whenever they manually cleaned up a Job.
 func TestReconcile_FailedJob_RecoversWhenJobGone(t *testing.T) {
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseFailed,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseFailed,
 		CurrentTag:     "v1.2.0",
 		JobName:        "test-migrations-migrate-fail",
 		ObservedJobUID: "uid-fail-gone",
 		Conditions: []metav1.Condition{{
-			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
-			Reason: migrav1alpha1.ReasonMigrationFailed,
+			Type: migrav1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1.ReasonMigrationFailed,
 		}},
 		// Note: NO Job planted in fake cluster — simulates manual `kubectl delete`.
 	}
@@ -716,14 +716,14 @@ func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
 		},
 	}
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseFailed,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseFailed,
 		CurrentTag:     "v1.2.0",
 		JobName:        planted.Name,
 		ObservedJobUID: "uid-original", // ← different from planted Job's UID
 		Conditions: []metav1.Condition{{
-			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
-			Reason: migrav1alpha1.ReasonMigrationFailed,
+			Type: migrav1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1.ReasonMigrationFailed,
 		}},
 	}
 
@@ -751,8 +751,8 @@ func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
 func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Tag = "v2.0.0" // New tag
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:      migrav1alpha1.PhaseFailed,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:      migrav1.PhaseFailed,
 		CurrentTag: "v1.2.0", // Old failed tag
 		JobName:    "test-migrations-migrate-fail",
 	}
@@ -781,27 +781,27 @@ func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
 }
 
 func TestReconcile_MigrationTagFrom_PassesTagToJob(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migration-tag",
 			Namespace: "default",
 			UID:       "uid-migration-tag",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-migration-tag",
 					Key:  "migrationTag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
+			Source: migrav1.SourceSpec{
 				Image: "registry.example.com/svc",
 				Path:  "/migrations",
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 	}
@@ -867,27 +867,27 @@ func TestReconcile_NoMigrationTagFrom_NoTagFlag(t *testing.T) {
 }
 
 func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-mt-missing",
 			Namespace: "default",
 			UID:       "uid-mt-missing",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "nonexistent-cm",
 					Key:  "migrationTag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
+			Source: migrav1.SourceSpec{
 				Image: "registry.example.com/svc",
 				Path:  "/migrations",
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 	}
@@ -911,10 +911,10 @@ func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 	assert.Zero(t, result.RequeueAfter, "the ConfigMap watch is what resumes this")
 
 	// Verify status is Failed with correct message.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 	require.NotEmpty(t, updated.Status.Conditions)
 	assert.Contains(t, updated.Status.Conditions[0].Message, "migrationTag is empty")
 
@@ -932,32 +932,32 @@ func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
 		Data:       map[string]string{"tag": "v1.0.0"},
 	}
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-mt-empty",
 			Namespace: "default",
 			UID:       "uid-mt-empty",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "tag",
 				},
 			},
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "migrationTag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
+			Source: migrav1.SourceSpec{
 				Image: "registry.example.com/svc",
 				Path:  "/migrations",
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 	}
@@ -981,10 +981,10 @@ func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
 	assert.Zero(t, result.RequeueAfter, "the ConfigMap watch is what resumes this")
 
 	// Verify status is Failed with correct message.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 	require.NotEmpty(t, updated.Status.Conditions)
 	assert.Contains(t, updated.Status.Conditions[0].Message, "migrationTag is empty")
 
@@ -1007,20 +1007,20 @@ func TestResolveMigrationTag_NilMigrationTagFrom(t *testing.T) {
 }
 
 func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-resolve-mt",
 			Namespace: "default",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "mt-cm",
 					Key:  "tag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{Image: "img"},
-			DSN:    migrav1alpha1.DSNSpec{SecretRef: migrav1alpha1.SecretKeyRef{Name: "s", Key: "k"}},
+			Source: migrav1.SourceSpec{Image: "img"},
+			DSN:    migrav1.DSNSpec{SecretRef: migrav1.SecretKeyRef{Name: "s", Key: "k"}},
 		},
 	}
 	cm := &corev1.ConfigMap{
@@ -1037,20 +1037,20 @@ func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
 }
 
 func TestResolveMigrationTag_EmptyValue_ReturnsEmpty(t *testing.T) {
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-resolve-empty",
 			Namespace: "default",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "mt-cm",
 					Key:  "tag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{Image: "img"},
-			DSN:    migrav1alpha1.DSNSpec{SecretRef: migrav1alpha1.SecretKeyRef{Name: "s", Key: "k"}},
+			Source: migrav1.SourceSpec{Image: "img"},
+			DSN:    migrav1.DSNSpec{SecretRef: migrav1.SecretKeyRef{Name: "s", Key: "k"}},
 		},
 	}
 	cm := &corev1.ConfigMap{
@@ -1089,35 +1089,35 @@ func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-mt-changed",
 			Namespace: "default",
 			UID:       "uid-mt-changed",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "tag",
 				},
 			},
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "migrationTag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
-		Status: migrav1alpha1.MigraineReleaseStatus{
-			Phase:               migrav1alpha1.PhaseApplied,
+		Status: migrav1.MigraineReleaseStatus{
+			Phase:               migrav1.PhaseApplied,
 			CurrentTag:          "v1.0.0",
 			MigrationsHash:      migrationsHash,
 			CurrentMigrationTag: "v0.0.1", // old, different from ConfigMap's "v0.0.2"
@@ -1158,35 +1158,35 @@ func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-mt-failed",
 			Namespace: "default",
 			UID:       "uid-mt-failed",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "tag",
 				},
 			},
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
 					Name: "svc-image",
 					Key:  "migrationTag",
 				},
 			},
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
-		Status: migrav1alpha1.MigraineReleaseStatus{
-			Phase:               migrav1alpha1.PhaseFailed,
+		Status: migrav1.MigraineReleaseStatus{
+			Phase:               migrav1.PhaseFailed,
 			CurrentTag:          "v1.0.0",
 			MigrationsHash:      migrationsHash,
 			CurrentMigrationTag: "v0.0.1", // old, different from ConfigMap's "v0.0.2"
@@ -1237,33 +1237,33 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	}
 	migrationsHash := hashConfigMapData(imageCM.Data)
 
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-rollback-nonce",
 			Namespace: "default",
 			UID:       "uid-rollback",
 		},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			TagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
+		Spec: migrav1.MigraineReleaseSpec{
+			TagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
 			},
-			MigrationTagFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+			MigrationTagFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
 			},
-			DeployIDFrom: &migrav1alpha1.TagFrom{
-				ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "deployId"},
+			DeployIDFrom: &migrav1.TagFrom{
+				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "deployId"},
 			},
-			Source: migrav1alpha1.SourceSpec{
-				ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"},
+			Source: migrav1.SourceSpec{
+				ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"},
 			},
 			MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
-			DSN: migrav1alpha1.DSNSpec{
-				SecretRef: migrav1alpha1.SecretKeyRef{Name: "db", Key: "dsn"},
+			DSN: migrav1.DSNSpec{
+				SecretRef: migrav1.SecretKeyRef{Name: "db", Key: "dsn"},
 			},
 		},
 		// Status reflects the forward-applied v0.0.3 that we're now rolling back FROM.
-		Status: migrav1alpha1.MigraineReleaseStatus{
-			Phase:               migrav1alpha1.PhaseApplied,
+		Status: migrav1.MigraineReleaseStatus{
+			Phase:               migrav1.PhaseApplied,
 			CurrentTag:          "v0.0.3-sha",
 			CurrentMigrationTag: "v0.0.3",
 			MigrationsHash:      "sha256:forward-hash",
@@ -1314,11 +1314,11 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	require.NotEmpty(t, newJobName, "fresh Job with new deployId hash must exist")
 
 	// Release status must track the new Job.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{
 		Name: release.Name, Namespace: release.Namespace,
 	}, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, newJobName, updated.Status.JobName)
 }
 
@@ -1334,8 +1334,8 @@ func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	hashV1 := hashConfigMapData(migrationsCM.Data)
 
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 	}
 	release.Spec.Tag = "v1.0.0"
 
@@ -1345,7 +1345,7 @@ func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	require.NotNil(t, updated.Status.Attempt, "Job creation must record status.attempt")
 	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
@@ -1384,9 +1384,9 @@ func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
 
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationQueued, cond.Reason)
 
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1, "new desired Job must wait until the next reconcile after terminal")
@@ -1404,7 +1404,7 @@ func TestChangedDesiredStartsAfterOldJobSuccess(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	oldJobName := updated.Status.JobName
 
@@ -1427,9 +1427,9 @@ func TestChangedDesiredStartsAfterOldJobSuccess(t *testing.T) {
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationQueued, cond.Reason)
 
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
@@ -1445,7 +1445,7 @@ func TestChangedDesiredStartsAfterOldJobSuccess(t *testing.T) {
 	require.NotNil(t, newJob)
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, newJob.Name, updated.Status.JobName)
 	assert.Equal(t, newJob.UID, updated.Status.ObservedJobUID)
 	require.NotNil(t, updated.Status.Attempt)
@@ -1465,7 +1465,7 @@ func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	oldJobName := updated.Status.JobName
 
@@ -1486,7 +1486,7 @@ func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag, "failed old attempt must not be attributed to v2.0.0")
 	assert.Empty(t, updated.Status.CurrentTag, "v1.0.0 failed, so no last-success CurrentTag exists yet")
@@ -1500,7 +1500,7 @@ func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
 	require.NoError(t, cl.List(ctx, &jobs))
 	require.Len(t, jobs.Items, 2)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.NotEqual(t, oldJobName, updated.Status.JobName)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
@@ -1518,7 +1518,7 @@ func TestOldJobSuccessDoesNotMarkNewTagApplied(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	updated.Spec.Tag = "v2.0.0"
 	require.NoError(t, cl.Update(ctx, &updated))
@@ -1535,12 +1535,12 @@ func TestOldJobSuccessDoesNotMarkNewTagApplied(t *testing.T) {
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	assert.NotEqual(t, "v2.0.0", updated.Status.CurrentTag)
-	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase,
+	assert.NotEqual(t, migrav1.PhaseApplied, updated.Status.Phase,
 		"release must not look Applied for v2.0.0 after only v1.0.0 succeeded")
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.NotEqual(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+	assert.NotEqual(t, migrav1.ReasonMigrationsApplied, cond.Reason)
 }
 
 // TestRunningDesiredChangeDoesNotDeleteJob ensures a desired-state edit while
@@ -1554,7 +1554,7 @@ func TestRunningDesiredChangeDoesNotDeleteJob(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	jobKey := types.NamespacedName{Name: updated.Status.JobName, Namespace: updated.Namespace}
 
@@ -1576,7 +1576,7 @@ func TestRunningDesiredChangeDoesNotDeleteJob(t *testing.T) {
 	assert.Len(t, jobs.Items, 1, "no replacement Job may run concurrently with the active Job")
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, jobKey.Name, updated.Status.JobName)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
@@ -1595,7 +1595,7 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 			Namespace: "production",
 			UID:       types.UID("uid-legacy-v1"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -1606,8 +1606,8 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        legacyJob.Name,
 		ObservedJobUID: legacyJob.UID,
 		CurrentTag:     "v1.0.0",
@@ -1622,16 +1622,16 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 	require.NoError(t, err)
 	assert.Positive(t, res.RequeueAfter, "terminal legacy Job must requeue to run current desired")
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.NotEqual(t, migrav1.PhaseApplied, updated.Status.Phase)
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "legacy outcome must not move last-success to v2.0.0")
 	assert.Equal(t, "sha256:previous", updated.Status.MigrationsHash)
 	assert.Nil(t, updated.Status.Attempt, "must not invent an attempt snapshot from current desired")
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationQueued, cond.Reason)
 
 	// Next reconcile runs the current desired state from scratch.
 	_, err = r.Reconcile(ctx, requestFor(release))
@@ -1643,7 +1643,7 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 	assert.NotEqual(t, legacyJob.Name, jobs.Items[0].Name)
 	assert.Equal(t, "registry.example.com/my-service:v2.0.0", jobs.Items[0].Spec.Template.Spec.InitContainers[0].Image)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
@@ -1665,7 +1665,7 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-legacy-same"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -1676,8 +1676,8 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        legacyJob.Name,
 		ObservedJobUID: legacyJob.UID,
 	}
@@ -1691,14 +1691,14 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 	require.NoError(t, err)
 	assert.Positive(t, res.RequeueAfter)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.NotEqual(t, migrav1.PhaseApplied, updated.Status.Phase)
 	assert.Empty(t, updated.Status.CurrentTag)
 	assert.Nil(t, updated.Status.Attempt)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationQueued, cond.Reason)
 
 	var gone batchv1.Job
 	err = cl.Get(ctx, types.NamespacedName{Name: desiredJobName, Namespace: release.Namespace}, &gone)
@@ -1709,7 +1709,7 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, desiredJobName, updated.Status.Attempt.JobName)
 	assert.NotEqual(t, legacyJob.UID, updated.Status.Attempt.JobUID,
@@ -1727,13 +1727,13 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase,
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase,
 		"old terminal Job result must never become current Applied")
 	assert.Empty(t, updated.Status.CurrentTag, "last-success must stay untouched until the fresh Job succeeds")
-	cond = meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond = meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationRunning, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationRunning, cond.Reason)
 }
 
 // TestLegacyRunningJobTerminal_NotOwnedByRelease_FailsClosed verifies that a
@@ -1756,8 +1756,8 @@ func TestLegacyRunningJobTerminal_NotOwnedByRelease_FailsClosed(t *testing.T) {
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        foreignJob.Name,
 		ObservedJobUID: foreignJob.UID,
 	}
@@ -1772,15 +1772,15 @@ func TestLegacyRunningJobTerminal_NotOwnedByRelease_FailsClosed(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, types.NamespacedName{Name: desiredJobName, Namespace: release.Namespace}, &stillThere),
 		"foreign Job must never be deleted")
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Empty(t, updated.Status.CurrentTag)
 	assert.Nil(t, updated.Status.Attempt)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
 	assert.Equal(t, metav1.ConditionFalse, cond.Status)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationJobReplaced, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationJobReplaced, cond.Reason)
 }
 
 // TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed verifies that
@@ -1795,7 +1795,7 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-live"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -1806,8 +1806,8 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:   migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:   migrav1.PhaseRunning,
 		JobName: legacyJob.Name,
 	}
 
@@ -1819,9 +1819,9 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 
 	var stillThere batchv1.Job
 	require.NoError(t, cl.Get(ctx, types.NamespacedName{Name: legacyJob.Name, Namespace: release.Namespace}, &stillThere))
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Nil(t, updated.Status.Attempt)
 }
 
@@ -1837,8 +1837,8 @@ func TestLegacyRunningJobStillRunning_DoesNotInventAttempt(t *testing.T) {
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v2.0.0"
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        legacyJob.Name,
 		ObservedJobUID: legacyJob.UID,
 		CurrentTag:     "v1.0.0",
@@ -1849,9 +1849,9 @@ func TestLegacyRunningJobStillRunning_DoesNotInventAttempt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, res.RequeueAfter)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Nil(t, updated.Status.Attempt, "running legacy observation must not persist guessed inputs")
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
 }
@@ -1867,7 +1867,7 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 			Namespace: "production",
 			UID:       types.UID("uid-legacy-failed"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -1878,8 +1878,8 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        legacyJob.Name,
 		ObservedJobUID: legacyJob.UID,
 		CurrentTag:     "v1.0.0",
@@ -1891,16 +1891,16 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, res.RequeueAfter)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.NotEqual(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.NotEqual(t, migrav1.PhaseFailed, updated.Status.Phase)
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
 	assert.Nil(t, updated.Status.Attempt)
 
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
 }
@@ -1920,13 +1920,13 @@ func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        replacementJob.Name,
 		ObservedJobUID: types.UID("uid-original"),
 		CurrentTag:     "v1.0.0",
 		MigrationsHash: "sha256:old",
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+		Attempt: &migrav1.MigrationAttemptStatus{
 			Tag:            "v1.0.0",
 			MigrationsHash: "sha256:old",
 			JobName:        replacementJob.Name,
@@ -1941,18 +1941,18 @@ func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 		_, err := r.Reconcile(ctx, requestFor(release))
 		require.Error(t, err, "same-name different-UID Job on Running path must fail closed")
 
-		var updated migrav1alpha1.MigraineRelease
+		var updated migrav1.MigraineRelease
 		require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-		assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+		assert.NotEqual(t, migrav1.PhaseApplied, updated.Status.Phase)
 		assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
 		assert.Equal(t, "sha256:old", updated.Status.MigrationsHash)
 		assert.Equal(t, types.UID("uid-original"), updated.Status.ObservedJobUID)
 		require.NotNil(t, updated.Status.Attempt)
 		assert.Equal(t, types.UID("uid-original"), updated.Status.Attempt.JobUID)
-		cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+		cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 		require.NotNil(t, cond)
 		assert.Equal(t, metav1.ConditionFalse, cond.Status)
-		assert.Equal(t, migrav1alpha1.ReasonMigrationJobReplaced, cond.Reason)
+		assert.Equal(t, migrav1.ReasonMigrationJobReplaced, cond.Reason)
 	}
 
 	var jobs batchv1.JobList
@@ -1971,12 +1971,12 @@ func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 	hashV2 := hashConfigMapData(migrationsCM.Data)
 
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 	}
 	release.Spec.Tag = "v2.0.0"
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:               migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:               migrav1.PhaseApplied,
 		CurrentTag:          "v1.0.0",
 		CurrentMigrationTag: "v0.0.1",
 		MigrationsHash:      "sha256:applied-v1",
@@ -1988,7 +1988,7 @@ func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, hashV2, updated.Status.Attempt.MigrationsHash)
@@ -2004,7 +2004,7 @@ func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag, "failed attempt must still be recorded")
 	assert.Equal(t, hashV2, updated.Status.Attempt.MigrationsHash)
@@ -2024,11 +2024,11 @@ func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
-	release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+	release.Spec.MigrationTagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:               migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:               migrav1.PhaseApplied,
 		CurrentTag:          "v1.2.0",
 		CurrentMigrationTag: "v0.0.1",
 	}
@@ -2039,7 +2039,7 @@ func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v0.0.2", updated.Status.Attempt.MigrationTag)
@@ -2058,7 +2058,7 @@ func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 		assert.Zero(t, res.RequeueAfter, "unchanged failed inputs with a live failed Job must be a no-op")
 
 		require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-		assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+		assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 		assert.Equal(t, failedJobName, updated.Status.JobName)
 	}
 
@@ -2077,8 +2077,8 @@ func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 	}
 	release := newTestRelease()
 	release.Spec.Tag = ""
-	release.Spec.TagFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
+	release.Spec.TagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
 	}
 
 	r, cl := newReconciler(release, svcCM)
@@ -2097,9 +2097,9 @@ func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	require.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	require.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	require.Equal(t, "v1.0.0", updated.Status.CurrentTag)
 
 	// ConfigMap loses the key temporarily: early resolution sets Failed but
@@ -2109,7 +2109,7 @@ func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.Error(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	require.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	require.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 
 	// Restoring the same tag must reconcile back to Applied rather than
 	// treating the retained successful Attempt as a failed run to wait on.
@@ -2120,11 +2120,11 @@ func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationsApplied, cond.Reason)
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1)
 }
@@ -2138,8 +2138,8 @@ func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v1.0.0"
-	release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+	release.Spec.MigrationTagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
 	}
 
 	r, cl := newReconciler(release, svcCM)
@@ -2158,9 +2158,9 @@ func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	require.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	require.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	require.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
 
 	svcCM.Data["migrationTag"] = ""
@@ -2168,7 +2168,7 @@ func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	require.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	require.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
 
 	svcCM.Data["migrationTag"] = "v0.0.1"
 	require.NoError(t, cl.Update(ctx, svcCM))
@@ -2177,12 +2177,12 @@ func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
 	assert.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationsApplied, cond.Reason)
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1)
 }
@@ -2191,8 +2191,8 @@ func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 // so a new CI deploy nonce produces a fresh migration Job.
 func TestDeployIDConfigMapTriggersReconcile(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.DeployIDFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "ci-deploy", Key: "deployId"},
+	release.Spec.DeployIDFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "ci-deploy", Key: "deployId"},
 	}
 	deployCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: release.Namespace},
@@ -2220,9 +2220,9 @@ func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
 	_, err := r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	require.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	require.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 
 	past := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
 	updated.Status.LastTransitionTime = &past
@@ -2247,7 +2247,7 @@ func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
 	_, err = r.Reconcile(ctx, requestFor(release))
 	require.NoError(t, err)
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	require.NotNil(t, updated.Status.LastTransitionTime)
 	assert.True(t, updated.Status.LastTransitionTime.Time.After(past.Time),
 		"LastTransitionTime must advance on a real phase change")

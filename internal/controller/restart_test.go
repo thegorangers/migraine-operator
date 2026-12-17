@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -35,8 +35,8 @@ func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 			// No completion conditions, no Failed — Job is still running.
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        existingJob.Name,
 		ObservedJobUID: existingJob.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -68,10 +68,10 @@ func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 	assert.Equal(t, existingJob.Name, jobList.Items[0].Name, "the existing Job must be the one tracked")
 
 	// Status still points at the same Job.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), req.NamespacedName, &updated))
 	assert.Equal(t, existingJob.Name, updated.Status.JobName, "JobName must continue to track the adopted Job")
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase, "phase remains Running while Job is in flight")
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase, "phase remains Running while Job is in flight")
 }
 
 // TestReconcile_RestartMidJob_RecreatesIfJobMissing simulates a post-restart state
@@ -80,8 +80,8 @@ func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 // and creates a fresh Job.
 func TestReconcile_RestartMidJob_RecreatesIfJobMissing(t *testing.T) {
 	release := newTestRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        "test-migrations-migrate-gone",
 		ObservedJobUID: types.UID("uid-vanished"),
 		CurrentTag:     release.Spec.Tag,
@@ -114,8 +114,8 @@ func TestReconcile_RestartMidJob_RecreatesIfJobMissing(t *testing.T) {
 	assert.NotEmpty(t, jobList.Items[0].Name)
 
 	// Status must track the new Job.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), req.NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, jobList.Items[0].Name, updated.Status.JobName, "Status.JobName must track the recovered Job")
 }

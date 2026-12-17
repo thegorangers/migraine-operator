@@ -22,7 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // realMigrationsPayload and realMigrationsHash are captured from a running
@@ -66,19 +66,19 @@ func namespaced(t *testing.T) string {
 // releaseWithSource creates the release in the API server rather than handing
 // back a detached struct. An owner reference needs a UID, and only the server
 // assigns one — the fake client happily wrote archives owned by "".
-func releaseWithSource(t *testing.T, ns string, limit *int32) *migrav1alpha1.MigraineRelease {
+func releaseWithSource(t *testing.T, ns string, limit *int32) *migrav1.MigraineRelease {
 	t.Helper()
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			Source:       migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+		Spec: migrav1.MigraineReleaseSpec{
+			Source:       migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 			HistoryLimit: limit,
 		},
 	}
 
-	var existing migrav1alpha1.MigraineRelease
+	var existing migrav1.MigraineRelease
 	if err := k8sClient.Get(context.Background(),
 		client.ObjectKey{Namespace: ns, Name: "svc"}, &existing); err == nil {
 		return &existing
@@ -237,17 +237,17 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
-			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, release))
 
-	release.Status = migrav1alpha1.MigraineReleaseStatus{ //nolint:exhaustruct
-		Phase:          migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{ //nolint:exhaustruct
+		Phase:          migrav1.PhaseApplied,
 		CurrentTag:     "img-tag",
 		MigrationsHash: hashConfigMapData(source.Data),
 	}
@@ -317,7 +317,7 @@ func TestRecordArchiveOutcome_ShowsAndClearsTheFailure(t *testing.T) {
 
 	require.NoError(t, r.recordArchiveOutcome(ctx, release, errors.New("quota exceeded")))
 
-	var got migrav1alpha1.MigraineRelease
+	var got migrav1.MigraineRelease
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
 	require.Contains(t, got.Status.ArchiveError, "quota exceeded",
 		"a person looking at the release must see that history is not being written")
@@ -342,17 +342,17 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
-			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, release))
 
-	release.Status = migrav1alpha1.MigraineReleaseStatus{ //nolint:exhaustruct
-		Phase:          migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{ //nolint:exhaustruct
+		Phase:          migrav1.PhaseApplied,
 		CurrentTag:     "img-tag",
 		MigrationsHash: hashConfigMapData(source.Data),
 		ArchiveError:   "a stale failure from an earlier reconcile",
@@ -367,7 +367,7 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 		NamespacedName: types.NamespacedName{Name: "svc", Namespace: ns}})
 	require.NoError(t, err)
 
-	var got migrav1alpha1.MigraineRelease
+	var got migrav1.MigraineRelease
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
 
 	require.Empty(t, got.Status.ArchiveError, "a successful archive must clear the previous failure")
@@ -405,7 +405,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 				Name:      HistoryConfigMapName("svc", hash),
 				Namespace: ns,
 				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: migrav1alpha1.GroupVersion.String(),
+					APIVersion: migrav1.GroupVersion.String(),
 					Kind:       "MigraineRelease",
 					Name:       "svc",
 					UID:        "uid-foreign",
@@ -430,7 +430,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 				Name:      HistoryConfigMapName("svc", hash),
 				Namespace: ns,
 				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: migrav1alpha1.GroupVersion.String(),
+					APIVersion: migrav1.GroupVersion.String(),
 					Kind:       "MigraineRelease",
 					Name:       "svc",
 					UID:        release.UID,
@@ -463,8 +463,8 @@ func TestArchiveCatalogue_RejectsInvalidArchive(t *testing.T) {
 
 func TestReconcile_InvalidArchiveBlocksJobCreation(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 	}
 	cm := &corev1.ConfigMap{ //nolint:exhaustruct
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: release.Namespace},

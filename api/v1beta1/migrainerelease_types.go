@@ -272,7 +272,6 @@ type MigraineReleaseStatus struct {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:storageversion
 // +kubebuilder:printcolumn:name="Tag",type=string,JSONPath=`.spec.tag`
 // +kubebuilder:printcolumn:name="Current",type=string,JSONPath=`.status.currentTag`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
@@ -295,9 +294,6 @@ type MigraineRelease struct {
 	// +optional
 	Status MigraineReleaseStatus `json:"status,omitzero"`
 }
-
-// Hub marks v1beta1 as the conversion hub. All other versions convert to/from this type.
-func (*MigraineRelease) Hub() {}
 
 // +kubebuilder:object:root=true
 

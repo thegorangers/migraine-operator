@@ -14,7 +14,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // helper: build a Pod owned by the given Job (modern label).
@@ -63,7 +63,7 @@ func TestClassifyRunningJob_ImagePullError(t *testing.T) {
 
 	r := newClassifyReconciler(job, &pod)
 	reason, msg := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonImagePullError, reason)
+	assert.Equal(t, migrav1.ReasonImagePullError, reason)
 	assert.Contains(t, msg, "image-pull secret")
 }
 
@@ -75,7 +75,7 @@ func TestClassifyRunningJob_SchedulingStalled(t *testing.T) {
 
 	r := newClassifyReconciler(job, &pod)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonSchedulingStalled, reason)
+	assert.Equal(t, migrav1.ReasonSchedulingStalled, reason)
 }
 
 func TestClassifyRunningJob_MigrationTimeout(t *testing.T) {
@@ -90,7 +90,7 @@ func TestClassifyRunningJob_MigrationTimeout(t *testing.T) {
 
 	r := newClassifyReconciler(job)
 	reason, msg := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationTimeout, reason)
+	assert.Equal(t, migrav1.ReasonMigrationTimeout, reason)
 	assert.Contains(t, msg, "activeDeadlineSeconds")
 }
 
@@ -102,7 +102,7 @@ func TestClassifyRunningJob_DefaultMigrationRunning(t *testing.T) {
 
 	r := newClassifyReconciler(job, &pod)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationRunning, reason)
+	assert.Equal(t, migrav1.ReasonMigrationRunning, reason)
 }
 
 func TestClassifyRunningJob_LegacyJobNameLabel(t *testing.T) {
@@ -124,7 +124,7 @@ func TestClassifyRunningJob_LegacyJobNameLabel(t *testing.T) {
 
 	r := newClassifyReconciler(job, &pod)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonImagePullError, reason)
+	assert.Equal(t, migrav1.ReasonImagePullError, reason)
 }
 
 func TestMissingDSNKeyClassifiedAsConfigError(t *testing.T) {
@@ -138,7 +138,7 @@ func TestMissingDSNKeyClassifiedAsConfigError(t *testing.T) {
 
 	r := newClassifyReconciler(job, &pod)
 	reason, msg := r.classifyRunningJob(context.Background(), release, job)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationConfigError, reason)
+	assert.Equal(t, migrav1.ReasonMigrationConfigError, reason)
 	assert.Contains(t, msg, "my-db-creds")
 }
 

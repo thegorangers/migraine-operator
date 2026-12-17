@@ -12,7 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // Labels on archived catalogues, used to find and evict them.
@@ -40,7 +40,7 @@ const defaultHistoryLimit = 3
 // Deployment does by keeping old ReplicaSets: history is what lets a
 // declarative controller converge backwards.
 func (r *MigraineReleaseReconciler) archiveCatalogue(
-	ctx context.Context, release *migrav1alpha1.MigraineRelease, migrationTag, migrationsHash string,
+	ctx context.Context, release *migrav1.MigraineRelease, migrationTag, migrationsHash string,
 ) error {
 	if migrationsHash == "" || historyLimit(release) == 0 {
 		return nil
@@ -79,7 +79,7 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 				annotationCatalogueHash: migrationsHash,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -117,7 +117,7 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 // rollback it is one of the oldest objects, and dropping it would remove the
 // history for exactly the version now in the database.
 func (r *MigraineReleaseReconciler) evictOldCatalogues(
-	ctx context.Context, release *migrav1alpha1.MigraineRelease,
+	ctx context.Context, release *migrav1.MigraineRelease,
 ) error {
 	limit := historyLimit(release)
 
@@ -190,7 +190,7 @@ func isProtectedCatalogue(item *corev1.ConfigMap, protectedHash string) bool {
 
 // catalogueTTL is how long an archive may live regardless of how few there
 // are. Zero means no age bound, which is the default.
-func catalogueTTL(release *migrav1alpha1.MigraineRelease) time.Duration {
+func catalogueTTL(release *migrav1.MigraineRelease) time.Duration {
 	if release.Spec.CatalogueTTLSeconds == nil {
 		return 0
 	}
@@ -198,7 +198,7 @@ func catalogueTTL(release *migrav1alpha1.MigraineRelease) time.Duration {
 	return time.Duration(*release.Spec.CatalogueTTLSeconds) * time.Second
 }
 
-func historyLimit(release *migrav1alpha1.MigraineRelease) int {
+func historyLimit(release *migrav1.MigraineRelease) int {
 	if release.Spec.HistoryLimit == nil {
 		return defaultHistoryLimit
 	}

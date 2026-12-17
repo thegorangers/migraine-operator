@@ -9,7 +9,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // reconcileDeletion decides whether a MigraineRelease marked for deletion may
@@ -26,7 +26,7 @@ import (
 // holding the object would only make the operator look broken.
 func (r *MigraineReleaseReconciler) reconcileDeletion(
 	ctx context.Context,
-	release *migrainev1alpha1.MigraineRelease,
+	release *migrainev1.MigraineRelease,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -47,11 +47,11 @@ func (r *MigraineReleaseReconciler) reconcileDeletion(
 				"Annotate with %s=true to release the hold.",
 			jobName, forceDeleteAnnotation)
 
-		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		if err := r.updateStatus(ctx, release, func(s *migrainev1.MigraineReleaseStatus) {
 			setCondition(s, metav1.Condition{
-				Type:               migrainev1alpha1.ConditionReady,
+				Type:               migrainev1.ConditionReady,
 				Status:             metav1.ConditionFalse,
-				Reason:             migrainev1alpha1.ReasonDeletionPending,
+				Reason:             migrainev1.ReasonDeletionPending,
 				Message:            reason,
 				ObservedGeneration: release.Generation,
 			})
@@ -77,7 +77,7 @@ func (r *MigraineReleaseReconciler) reconcileDeletion(
 // why their delete is hanging, so it names the Job and the way out.
 func (r *MigraineReleaseReconciler) deletionHold(
 	ctx context.Context,
-	release *migrainev1alpha1.MigraineRelease,
+	release *migrainev1.MigraineRelease,
 ) (bool, string) {
 	if release.Annotations[forceDeleteAnnotation] == "true" {
 		// Deliberately exact-match: a typo must not silently disarm the
@@ -85,7 +85,7 @@ func (r *MigraineReleaseReconciler) deletionHold(
 		return false, ""
 	}
 
-	if release.Status.Phase != migrainev1alpha1.PhaseRunning {
+	if release.Status.Phase != migrainev1.PhaseRunning {
 		return false, ""
 	}
 

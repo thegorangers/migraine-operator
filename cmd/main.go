@@ -38,10 +38,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
-	webhookv1beta1 "github.com/thegorangers/migraine-operator/internal/webhook/v1beta1"
+	webhookv1 "github.com/thegorangers/migraine-operator/internal/webhook/v1"
 	"github.com/thegorangers/migraine-operator/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
 )
@@ -75,6 +76,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(migrainev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(migrainev1beta1.AddToScheme(scheme))
+	utilruntime.Must(migrainev1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -220,12 +222,8 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "MigraineRelease")
 		os.Exit(1)
 	}
-	if err := (&webhookv1beta1.MigraineReleaseValidator{}).SetupWebhookWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create validating webhook")
-		os.Exit(1)
-	}
-	if err := (&webhookv1beta1.MigraineReleaseDefaulter{}).SetupWebhookWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create defaulting webhook")
+	if err := webhookv1.SetupMigraineReleaseWebhookWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create webhook", "webhook", "MigraineRelease")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder

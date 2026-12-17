@@ -3,7 +3,7 @@ package controller
 import (
 	batchv1 "k8s.io/api/batch/v1"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // newAttempt snapshots the resolved inputs that named and built a migration
@@ -13,8 +13,8 @@ import (
 func newAttempt(
 	job *batchv1.Job,
 	tag, migrationTag, migrationsHash, deployID, migraineImage string,
-) *migrainev1alpha1.MigrationAttemptStatus {
-	return &migrainev1alpha1.MigrationAttemptStatus{
+) *migrainev1.MigrationAttemptStatus {
+	return &migrainev1.MigrationAttemptStatus{
 		Tag:            tag,
 		MigrationTag:   migrationTag,
 		MigrationsHash: migrationsHash,
@@ -31,14 +31,14 @@ func newAttempt(
 // deletion for, and recovering the already-running Job. Input fields on that
 // fallback are intentionally empty: its inputs are unknown and must never be
 // guessed from current desired state.
-func observedAttempt(status *migrainev1alpha1.MigraineReleaseStatus) *migrainev1alpha1.MigrationAttemptStatus {
+func observedAttempt(status *migrainev1.MigraineReleaseStatus) *migrainev1.MigrationAttemptStatus {
 	if status.Attempt != nil {
 		return status.Attempt.DeepCopy()
 	}
 	if status.JobName == "" {
 		return nil
 	}
-	return &migrainev1alpha1.MigrationAttemptStatus{
+	return &migrainev1.MigrationAttemptStatus{
 		JobName: status.JobName,
 		JobUID:  status.ObservedJobUID,
 	}
@@ -48,7 +48,7 @@ func observedAttempt(status *migrainev1alpha1.MigraineReleaseStatus) *migrainev1
 // equal the attempt's immutable inputs. Any difference means a newer desired
 // migration is waiting for the active attempt to reach a terminal state.
 func attemptMatchesDesired(
-	a *migrainev1alpha1.MigrationAttemptStatus,
+	a *migrainev1.MigrationAttemptStatus,
 	tag, migrationTag, migrationsHash, deployID, migraineImage string,
 ) bool {
 	return a.Tag == tag &&

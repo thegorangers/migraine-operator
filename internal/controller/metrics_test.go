@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 func resetMetrics() {
@@ -28,17 +28,17 @@ func resetMetrics() {
 func TestPhaseMetric_OnlyCurrentPhaseIsSet(t *testing.T) {
 	resetMetrics()
 
-	recordPhase("production", "svc", migrav1alpha1.PhaseRunning)
+	recordPhase("production", "svc", migrav1.PhaseRunning)
 	assert.InDelta(t, 1, testutil.ToFloat64(
-		phaseGauge.WithLabelValues("production", "svc", string(migrav1alpha1.PhaseRunning))), 0.001)
+		phaseGauge.WithLabelValues("production", "svc", string(migrav1.PhaseRunning))), 0.001)
 	assert.InDelta(t, 0, testutil.ToFloat64(
-		phaseGauge.WithLabelValues("production", "svc", string(migrav1alpha1.PhaseApplied))), 0.001)
+		phaseGauge.WithLabelValues("production", "svc", string(migrav1.PhaseApplied))), 0.001)
 
-	recordPhase("production", "svc", migrav1alpha1.PhaseApplied)
+	recordPhase("production", "svc", migrav1.PhaseApplied)
 	assert.InDelta(t, 1, testutil.ToFloat64(
-		phaseGauge.WithLabelValues("production", "svc", string(migrav1alpha1.PhaseApplied))), 0.001)
+		phaseGauge.WithLabelValues("production", "svc", string(migrav1.PhaseApplied))), 0.001)
 	assert.InDelta(t, 0, testutil.ToFloat64(
-		phaseGauge.WithLabelValues("production", "svc", string(migrav1alpha1.PhaseRunning))), 0.001,
+		phaseGauge.WithLabelValues("production", "svc", string(migrav1.PhaseRunning))), 0.001,
 		"the previous phase must be cleared, or two phases read as true at once")
 }
 
@@ -57,8 +57,8 @@ func TestReconcile_RunningMigrationExportsElapsedSeconds(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{StartTime: &start},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        job.Name,
 		ObservedJobUID: job.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -86,7 +86,7 @@ func TestReconcile_CompletedMigrationClearsElapsedSeconds(t *testing.T) {
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-done"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -99,8 +99,8 @@ func TestReconcile_CompletedMigrationClearsElapsedSeconds(t *testing.T) {
 			Conditions:     []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        job.Name,
 		ObservedJobUID: job.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -130,7 +130,7 @@ func TestReconcile_FailedMigrationIsCounted(t *testing.T) {
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-bad"),
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -142,8 +142,8 @@ func TestReconcile_FailedMigrationIsCounted(t *testing.T) {
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: "True"}},
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        job.Name,
 		ObservedJobUID: job.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -165,8 +165,8 @@ func TestReconcile_DeletionDropsMetricSeries(t *testing.T) {
 	resetMetrics()
 
 	release := newDeletingRelease()
-	release.Status = migrav1alpha1.MigraineReleaseStatus{Phase: migrav1alpha1.PhasePending}
-	recordPhase(release.Namespace, release.Name, migrav1alpha1.PhaseRunning)
+	release.Status = migrav1.MigraineReleaseStatus{Phase: migrav1.PhasePending}
+	recordPhase(release.Namespace, release.Name, migrav1.PhaseRunning)
 	runningSecondsGauge.WithLabelValues(release.Namespace, release.Name).Set(120)
 
 	r, _ := newReconciler(release)
@@ -187,8 +187,8 @@ func TestEarlyResolutionFailureUpdatesPhaseMetric(t *testing.T) {
 		resetMetrics()
 		release := newTestRelease()
 		release.Spec.Tag = ""
-		release.Spec.TagFrom = &migrav1alpha1.TagFrom{
-			ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "tag"},
+		release.Spec.TagFrom = &migrav1.TagFrom{
+			ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "absent-cm", Key: "tag"},
 		}
 		r, _ := newReconciler(release)
 
@@ -196,16 +196,16 @@ func TestEarlyResolutionFailureUpdatesPhaseMetric(t *testing.T) {
 		require.Error(t, err)
 
 		assert.InDelta(t, 1, testutil.ToFloat64(
-			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseFailed))), 0.001)
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1.PhaseFailed))), 0.001)
 		assert.InDelta(t, 0, testutil.ToFloat64(
-			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseRunning))), 0.001)
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1.PhaseRunning))), 0.001)
 	})
 
 	t.Run("empty migration tag", func(t *testing.T) {
 		resetMetrics()
 		release := newTestRelease()
-		release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
-			ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "migrationTag"},
+		release.Spec.MigrationTagFrom = &migrav1.TagFrom{
+			ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "absent-cm", Key: "migrationTag"},
 		}
 		r, _ := newReconciler(release)
 
@@ -213,9 +213,9 @@ func TestEarlyResolutionFailureUpdatesPhaseMetric(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.InDelta(t, 1, testutil.ToFloat64(
-			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseFailed))), 0.001)
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1.PhaseFailed))), 0.001)
 		assert.InDelta(t, 0, testutil.ToFloat64(
-			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseRunning))), 0.001)
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1.PhaseRunning))), 0.001)
 	})
 }
 

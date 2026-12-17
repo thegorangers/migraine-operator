@@ -7,17 +7,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestObservedAttempt_PrefersImmutableSnapshot(t *testing.T) {
-	status := migrav1alpha1.MigraineReleaseStatus{
+	status := migrav1.MigraineReleaseStatus{
 		JobName:        "legacy-job",
 		ObservedJobUID: types.UID("legacy-uid"),
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+		Attempt: &migrav1.MigrationAttemptStatus{
 			Tag:     "v1.0.0",
 			JobName: "attempt-job",
 			JobUID:  types.UID("attempt-uid"),
@@ -34,9 +34,9 @@ func TestObservedAttempt_PrefersImmutableSnapshot(t *testing.T) {
 }
 
 func TestObservedAttempt_FallsBackToLegacyJobFields(t *testing.T) {
-	assert.Nil(t, observedAttempt(&migrav1alpha1.MigraineReleaseStatus{}))
+	assert.Nil(t, observedAttempt(&migrav1.MigraineReleaseStatus{}))
 
-	status := migrav1alpha1.MigraineReleaseStatus{
+	status := migrav1.MigraineReleaseStatus{
 		JobName:        "legacy-job",
 		ObservedJobUID: types.UID("legacy-uid"),
 	}
@@ -48,7 +48,7 @@ func TestObservedAttempt_FallsBackToLegacyJobFields(t *testing.T) {
 }
 
 func TestObservedAttempt_LegacyFallbackLeavesInputsUnknown(t *testing.T) {
-	status := migrav1alpha1.MigraineReleaseStatus{
+	status := migrav1.MigraineReleaseStatus{
 		JobName:        "legacy-job",
 		ObservedJobUID: types.UID("legacy-uid"),
 	}
@@ -63,7 +63,7 @@ func TestObservedAttempt_LegacyFallbackLeavesInputsUnknown(t *testing.T) {
 }
 
 func TestAttemptMatchesDesired(t *testing.T) {
-	attempt := &migrav1alpha1.MigrationAttemptStatus{
+	attempt := &migrav1.MigrationAttemptStatus{
 		Tag:            "v1.0.0",
 		MigrationTag:   "v0.1.0",
 		MigrationsHash: "sha256:abc",
@@ -95,11 +95,11 @@ func TestRecordedJob_ReadsAttemptBeforeLegacyFields(t *testing.T) {
 			UID:       types.UID("uid-legacy"),
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        legacyJob.Name,
 		ObservedJobUID: legacyJob.UID,
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+		Attempt: &migrav1.MigrationAttemptStatus{
 			JobName: attemptJob.Name,
 			JobUID:  attemptJob.UID,
 		},
@@ -121,9 +121,9 @@ func TestFinalizer_HoldsDeletionForAttemptJobWhenLegacyJobNameDiffers(t *testing
 			UID:       types.UID("uid-attempt"),
 		},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase: migrav1alpha1.PhaseRunning,
-		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase: migrav1.PhaseRunning,
+		Attempt: &migrav1.MigrationAttemptStatus{
 			JobName: attemptJob.Name,
 			JobUID:  attemptJob.UID,
 		},
@@ -134,7 +134,7 @@ func TestFinalizer_HoldsDeletionForAttemptJobWhenLegacyJobNameDiffers(t *testing
 	require.NoError(t, err)
 	assert.Positive(t, res.RequeueAfter)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
 	assert.Contains(t, updated.Finalizers, migrationFinalizer,
 		"deletion must wait for the Job recorded in status.attempt")

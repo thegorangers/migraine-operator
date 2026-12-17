@@ -1,0 +1,265 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1beta1_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
+	v1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	v1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
+)
+
+// TestConvert_V1Beta1_V1_RoundTrip exercises every spec and status field of
+// the v1beta1 spoke through the v1 hub, including explicit zero pointers,
+// nil optional pointers, and the immutable MigrationAttemptStatus snapshot.
+func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
+	transition := metav1.NewTime(metav1.Now().Add(-15 * time.Minute))
+
+	full := &v1beta1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "beta-full",
+			Namespace:   "apps",
+			UID:         types.UID("beta-uid-full"),
+			Labels:      map[string]string{"app": "svc"},
+			Annotations: map[string]string{"deploy": "prod"},
+			Finalizers:  []string{"migraine.gorangers.dev/migration-protection"},
+		},
+		Spec: v1beta1.MigraineReleaseSpec{
+			Tag: "v3.1.4",
+			TagFrom: &v1beta1.TagFrom{
+				ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "release", Key: "tag"},
+			},
+			MigrationTagFrom: &v1beta1.TagFrom{
+				ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "release", Key: "migration"},
+			},
+			DeployIDFrom: &v1beta1.TagFrom{
+				ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "release", Key: "deploy-id"},
+			},
+			Source: v1beta1.SourceSpec{
+				Image:        "registry.example.com/svc:v3.1.4",
+				Path:         "/db/migrations",
+				ConfigMapRef: &v1beta1.ConfigMapRef{Name: "migrations-cm"},
+			},
+			MigraineImage:              "ghcr.io/thegorangers/migraine:v1.6.0",
+			DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef{Name: "db-dsn", Key: "url"}},
+			ImagePullSecrets:           []string{"pull-1", "pull-2"},
+			HistoryLimit:               ptr.To(int32(7)),
+			JobTTLSecondsAfterFinished: ptr.To(int32(3600)),
+			JobResources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("200m"),
+					corev1.ResourceMemory: resource.MustParse("256Mi"),
+				},
+				Limits: corev1.ResourceList{
+					corev1.ResourceMemory: resource.MustParse("512Mi"),
+				},
+			},
+			JobActiveDeadlineSeconds: ptr.To(int64(900)),
+			CatalogueTTLSeconds:      ptr.To(int64(172800)),
+		},
+		Status: v1beta1.MigraineReleaseStatus{
+			Phase:              v1beta1.PhaseRunning,
+			CurrentTag:         "v3.1.3",
+			LastTransitionTime: &transition,
+			Conditions: []metav1.Condition{
+				{
+					Type:               v1beta1.ConditionReady,
+					Status:             metav1.ConditionFalse,
+					Reason:             v1beta1.ReasonMigrationRunning,
+					Message:            "Migration Job beta-full-migrate is running",
+					ObservedGeneration: 4,
+				},
+			},
+			JobName:             "beta-full-migrate-cafebabe",
+			ObservedJobUID:      types.UID("beta-job-uid"),
+			MigrationsHash:      "sha256:feedface",
+			CurrentMigrationTag: "2026-12-17-002",
+			Attempt: &v1beta1.MigrationAttemptStatus{
+				Tag:            "v3.1.4",
+				MigrationTag:   "2026-12-17-002",
+				MigrationsHash: "sha256:feedface",
+				DeployID:       "pipe-42-job-7",
+				MigraineImage:  "ghcr.io/thegorangers/migraine:v1.6.0",
+				JobName:        "beta-full-migrate-cafebabe",
+				JobUID:         types.UID("beta-job-uid"),
+			},
+			ArchiveError: "archive write throttled",
+		},
+	}
+
+	explicitZero := &v1beta1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{Name: "beta-zero", Namespace: "apps"},
+		Spec: v1beta1.MigraineReleaseSpec{
+			TagFrom:                    &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "tags", Key: "current"}},
+			Source:                     v1beta1.SourceSpec{ConfigMapRef: &v1beta1.ConfigMapRef{Name: "sql"}},
+			DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef{Name: "db", Key: "dsn"}},
+			HistoryLimit:               ptr.To(int32(0)),
+			JobTTLSecondsAfterFinished: ptr.To(int32(0)),
+		},
+		Status: v1beta1.MigraineReleaseStatus{
+			Phase:      v1beta1.PhaseFailed,
+			CurrentTag: "v3.1.2",
+			Attempt: &v1beta1.MigrationAttemptStatus{
+				Tag:           "v3.1.3",
+				MigraineImage: "ghcr.io/thegorangers/migraine:alpine",
+				JobName:       "beta-zero-migrate-00000000",
+				JobUID:        types.UID("zero-job-uid"),
+			},
+		},
+	}
+
+	minimal := &v1beta1.MigraineRelease{
+		ObjectMeta: metav1.ObjectMeta{Name: "beta-minimal", Namespace: "default"},
+		Spec: v1beta1.MigraineReleaseSpec{
+			Tag:    "v1.0.0",
+			Source: v1beta1.SourceSpec{Image: "svc:v1"},
+			DSN:    v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef{Name: "db", Key: "dsn"}},
+		},
+	}
+
+	for _, tc := range []struct {
+		name string
+		src  *v1beta1.MigraineRelease
+	}{
+		{name: "all fields populated", src: full},
+		{name: "explicit zero pointers", src: explicitZero},
+		{name: "minimal nil optional pointers", src: minimal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := tc.src.DeepCopy()
+
+			hub := &migrainev1.MigraineRelease{}
+			require.NoError(t, tc.src.ConvertTo(hub))
+			assert.True(t, equality.Semantic.DeepEqual(original.ObjectMeta, hub.ObjectMeta), "ObjectMeta mismatch beta->v1")
+			assertSpecFieldsEqual(t, original.Spec, hub.Spec)
+			assertStatusFieldsEqual(t, original.Status, hub.Status)
+
+			back := &v1beta1.MigraineRelease{}
+			require.NoError(t, back.ConvertFrom(hub))
+			assert.True(t, equality.Semantic.DeepEqual(original, back), "v1beta1 -> v1 -> v1beta1 round-trip lost data")
+
+			// Cross-spoke: alpha -> v1 -> beta must preserve every field too.
+			alpha := &v1alpha1.MigraineRelease{
+				ObjectMeta: *original.ObjectMeta.DeepCopy(),
+			}
+			alphaHub := &migrainev1.MigraineRelease{}
+			require.NoError(t, alpha.ConvertTo(alphaHub))
+			require.NoError(t, back.ConvertTo(alphaHub))
+			assertSpecFieldsEqual(t, original.Spec, alphaHub.Spec)
+			assertStatusFieldsEqual(t, original.Status, alphaHub.Status)
+
+			// Verify pointer/slice independence in both directions.
+			if original.Spec.HistoryLimit != nil {
+				require.NotNil(t, hub.Spec.HistoryLimit)
+				assert.NotSame(t, original.Spec.HistoryLimit, hub.Spec.HistoryLimit)
+				assert.NotSame(t, original.Spec.HistoryLimit, back.Spec.HistoryLimit)
+				*hub.Spec.HistoryLimit = 99
+				assert.Equal(t, *original.Spec.HistoryLimit, *back.Spec.HistoryLimit)
+			}
+			if original.Status.Attempt != nil {
+				require.NotNil(t, hub.Status.Attempt)
+				assert.NotSame(t, original.Status.Attempt, hub.Status.Attempt)
+				hub.Status.Attempt.Tag = "mutated"
+				assert.Equal(t, original.Status.Attempt.Tag, back.Status.Attempt.Tag)
+			}
+			if original.Spec.JobResources != nil {
+				origMem := original.Spec.JobResources.Requests[corev1.ResourceMemory]
+				hub.Spec.JobResources.Requests[corev1.ResourceMemory] = resource.MustParse("2Gi")
+				assert.Equal(t, origMem, original.Spec.JobResources.Requests[corev1.ResourceMemory])
+			}
+			if original.Spec.ImagePullSecrets != nil {
+				hub.Spec.ImagePullSecrets[0] = "mutated"
+				assert.Equal(t, original.Spec.ImagePullSecrets[0], back.Spec.ImagePullSecrets[0])
+			}
+		})
+	}
+}
+
+func assertSpecFieldsEqual(t *testing.T, src v1beta1.MigraineReleaseSpec, dst migrainev1.MigraineReleaseSpec) {
+	t.Helper()
+	assert.Equal(t, src.Tag, dst.Tag, "Tag")
+	assert.Equal(t, src.MigraineImage, dst.MigraineImage, "MigraineImage")
+	assert.Equal(t, src.DSN.SecretRef.Name, dst.DSN.SecretRef.Name, "DSN.SecretRef.Name")
+	assert.Equal(t, src.DSN.SecretRef.Key, dst.DSN.SecretRef.Key, "DSN.SecretRef.Key")
+	assert.Equal(t, src.Source.Image, dst.Source.Image, "Source.Image")
+	assert.Equal(t, src.Source.Path, dst.Source.Path, "Source.Path")
+	if src.Source.ConfigMapRef == nil {
+		assert.Nil(t, dst.Source.ConfigMapRef)
+	} else {
+		require.NotNil(t, dst.Source.ConfigMapRef)
+		assert.Equal(t, src.Source.ConfigMapRef.Name, dst.Source.ConfigMapRef.Name)
+	}
+	for _, pair := range []struct {
+		name string
+		src  *v1beta1.TagFrom
+		dst  *migrainev1.TagFrom
+	}{
+		{"TagFrom", src.TagFrom, dst.TagFrom},
+		{"MigrationTagFrom", src.MigrationTagFrom, dst.MigrationTagFrom},
+		{"DeployIDFrom", src.DeployIDFrom, dst.DeployIDFrom},
+	} {
+		if pair.src == nil {
+			assert.Nil(t, pair.dst, pair.name)
+		} else {
+			require.NotNil(t, pair.dst, pair.name)
+			assert.Equal(t, pair.src.ConfigMapKeyRef.Name, pair.dst.ConfigMapKeyRef.Name, pair.name+".Name")
+			assert.Equal(t, pair.src.ConfigMapKeyRef.Key, pair.dst.ConfigMapKeyRef.Key, pair.name+".Key")
+		}
+	}
+	assert.Equal(t, []string(src.ImagePullSecrets), []string(dst.ImagePullSecrets), "ImagePullSecrets")
+	assert.Equal(t, src.HistoryLimit, dst.HistoryLimit, "HistoryLimit")
+	assert.Equal(t, src.JobTTLSecondsAfterFinished, dst.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished")
+	assert.Equal(t, src.JobResources, dst.JobResources, "JobResources")
+	assert.Equal(t, src.JobActiveDeadlineSeconds, dst.JobActiveDeadlineSeconds, "JobActiveDeadlineSeconds")
+	assert.Equal(t, src.CatalogueTTLSeconds, dst.CatalogueTTLSeconds, "CatalogueTTLSeconds")
+}
+
+func assertStatusFieldsEqual(t *testing.T, src v1beta1.MigraineReleaseStatus, dst migrainev1.MigraineReleaseStatus) {
+	t.Helper()
+	assert.Equal(t, string(src.Phase), string(dst.Phase), "Phase")
+	assert.Equal(t, src.CurrentTag, dst.CurrentTag, "CurrentTag")
+	assert.Equal(t, src.LastTransitionTime, dst.LastTransitionTime, "LastTransitionTime")
+	assert.Equal(t, src.Conditions, dst.Conditions, "Conditions")
+	assert.Equal(t, src.JobName, dst.JobName, "JobName")
+	assert.Equal(t, src.ObservedJobUID, dst.ObservedJobUID, "ObservedJobUID")
+	assert.Equal(t, src.MigrationsHash, dst.MigrationsHash, "MigrationsHash")
+	assert.Equal(t, src.CurrentMigrationTag, dst.CurrentMigrationTag, "CurrentMigrationTag")
+	assert.Equal(t, src.ArchiveError, dst.ArchiveError, "ArchiveError")
+	if src.Attempt == nil {
+		assert.Nil(t, dst.Attempt, "Attempt")
+	} else {
+		require.NotNil(t, dst.Attempt, "Attempt")
+		assert.Equal(t, src.Attempt.Tag, dst.Attempt.Tag)
+		assert.Equal(t, src.Attempt.MigrationTag, dst.Attempt.MigrationTag)
+		assert.Equal(t, src.Attempt.MigrationsHash, dst.Attempt.MigrationsHash)
+		assert.Equal(t, src.Attempt.DeployID, dst.Attempt.DeployID)
+		assert.Equal(t, src.Attempt.MigraineImage, dst.Attempt.MigraineImage)
+		assert.Equal(t, src.Attempt.JobName, dst.Attempt.JobName)
+		assert.Equal(t, src.Attempt.JobUID, dst.Attempt.JobUID)
+	}
+}

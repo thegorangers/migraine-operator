@@ -9,7 +9,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // A pod with no resource requests lands in QoS class BestEffort — first in
@@ -18,7 +18,7 @@ import (
 // creates must request something.
 func TestBuildMigrationJob_AllContainersRequestResources(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.Source.ConfigMapRef = &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"}
+	release.Spec.Source.ConfigMapRef = &migrav1.ConfigMapRef{Name: "svc-migrations"}
 	release.Spec.Source.Image = ""
 
 	job := buildMigrationJob(release, "", "test-job", "historyhash")

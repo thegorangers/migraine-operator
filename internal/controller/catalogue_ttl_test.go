@@ -12,10 +12,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
-func archiveOfAge(release *migrav1alpha1.MigraineRelease, name, hash string, age time.Duration) *corev1.ConfigMap {
+func archiveOfAge(release *migrav1.MigraineRelease, name, hash string, age time.Duration) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,

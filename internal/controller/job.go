@@ -8,11 +8,12 @@ import (
 	"path"
 	"strings"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 )
 
@@ -47,7 +48,7 @@ const annotationRunFingerprint = "migraine.gorangers.dev/run-fingerprint"
 // inputs that name and configure a migration Job. Job names carry only a
 // 10-hex-character digest; the annotation keeps all 64 hex characters so a
 // name collision is caught before an unrelated Job is adopted.
-func migrationRunFingerprint(attempt migrav1alpha1.MigrationAttemptStatus) string {
+func migrationRunFingerprint(attempt migrav1.MigrationAttemptStatus) string {
 	// JSON field order is deterministic and length-delimited, so inputs that
 	// contain the separator characters used in migrationJobName cannot collide
 	// by shifting bytes across field boundaries.
@@ -116,7 +117,7 @@ func defaultInitResources() corev1.ResourceRequirements {
 // migrationResources merges spec.jobResources over the defaults per quantity.
 // Wholesale replacement would let someone who sets only a limit drop both
 // default requests and land the pod back in BestEffort without noticing.
-func migrationResources(release *migrav1alpha1.MigraineRelease) corev1.ResourceRequirements {
+func migrationResources(release *migrav1.MigraineRelease) corev1.ResourceRequirements {
 	out := defaultMigrationResources()
 	if release.Spec.JobResources == nil {
 		return out
@@ -275,7 +276,7 @@ func hashLabelValue(h string) string {
 }
 
 func buildMigrationJob(
-	release *migrav1alpha1.MigraineRelease, migrationTag, jobName, historyHash string,
+	release *migrav1.MigraineRelease, migrationTag, jobName, historyHash string,
 ) *batchv1.Job {
 	backoffLimit := int32(0)
 
@@ -423,7 +424,7 @@ func buildMigrationJob(
 				labelRelease: release.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
+				APIVersion: migrav1.GroupVersion.String(),
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
@@ -476,16 +477,24 @@ func buildMigrationJob(
 
 // jobOwnedByRelease reports whether the Job carries a controller owner
 // reference back to this exact MigraineRelease (matched by UID).
-func jobOwnedByRelease(job *batchv1.Job, release *migrav1alpha1.MigraineRelease) bool {
+func jobOwnedByRelease(job *batchv1.Job, release *migrav1.MigraineRelease) bool {
 	return controllerOwnedByRelease(job, release)
 }
 
-func controllerOwnedByRelease(obj metav1.Object, release *migrav1alpha1.MigraineRelease) bool {
+func controllerOwnedByRelease(obj metav1.Object, release *migrav1.MigraineRelease) bool {
 	owner := metav1.GetControllerOf(obj)
-	return owner != nil &&
-		owner.APIVersion == migrav1alpha1.GroupVersion.String() &&
-		owner.Kind == "MigraineRelease" &&
-		owner.UID == release.UID
+	if owner == nil || owner.Kind != "MigraineRelease" || owner.UID != release.UID {
+		return false
+	}
+	// Jobs and catalogue archives created by pre-v1 releases (including
+	// v1.6.0, which wrote v1alpha1 owner references) must remain adoptable
+	// after the controller switches to the v1 storage version.
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+	return err == nil &&
+		gv.Group == migrav1.GroupVersion.Group &&
+		(gv.Version == migrav1.GroupVersion.Version ||
+			gv.Version == "v1alpha1" ||
+			gv.Version == "v1beta1")
 }
 
 func buildMigraineArgs(migrationTag string) []string {
