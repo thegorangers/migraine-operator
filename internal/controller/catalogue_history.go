@@ -20,6 +20,8 @@ const (
 	labelRelease = "migraine.gorangers.dev/release"
 	labelTag     = "migraine.gorangers.dev/tag"
 	labelHash    = "migraine.gorangers.dev/hash"
+
+	annotationCatalogueHash = "migraine.gorangers.dev/archive-hash"
 )
 
 // defaultHistoryLimit is how many catalogues are kept per release.
@@ -60,6 +62,9 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 	if !ok {
 		return nil
 	}
+	if err := validateCatalogueArchive(data); err != nil {
+		return fmt.Errorf("validate catalogue archive: %w", err)
+	}
 
 	archive := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -69,6 +74,9 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 				labelRelease: release.Name,
 				labelTag:     migrationTag,
 				labelHash:    hashLabelValue(migrationsHash),
+			},
+			Annotations: map[string]string{
+				annotationCatalogueHash: migrationsHash,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1alpha1.GroupVersion.String(),
@@ -81,10 +89,23 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 		Data: map[string]string{migrationsTarKey: data},
 	}
 
-	// Archives are written once and keyed by content hash, so an existing one
-	// already holds the same bytes.
-	if err := r.Create(ctx, archive); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create catalogue archive: %w", err)
+	if err := r.Create(ctx, archive); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create catalogue archive: %w", err)
+		}
+
+		var existing corev1.ConfigMap
+		if getErr := r.Get(ctx, client.ObjectKey{
+			Namespace: release.Namespace, Name: archive.Name,
+		}, &existing); getErr != nil {
+			return fmt.Errorf("read existing catalogue archive: %w", getErr)
+		}
+		if !controllerOwnedByRelease(&existing, release) {
+			return fmt.Errorf("catalogue archive %s exists with a different owner; refusing to adopt", archive.Name)
+		}
+		if existing.Data[migrationsTarKey] != data {
+			return fmt.Errorf("catalogue archive %s exists with different contents; refusing to adopt", archive.Name)
+		}
 	}
 
 	return r.evictOldCatalogues(ctx, release)
@@ -131,7 +152,7 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 
 		// The catalogue matching what is applied right now is the down
 		// migrations for the schema in the database. Neither bound touches it.
-		if item.Labels[labelHash] == hashLabelValue(protected) {
+		if isProtectedCatalogue(item, protected) {
 			continue
 		}
 
@@ -150,6 +171,21 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	}
 
 	return nil
+}
+
+// isProtectedCatalogue reports whether an archive holds the currently applied
+// catalogue. New archives compare their full-hash annotation; an archive
+// written before full hashes existed falls back to its exact truncated label
+// so the still-referenced last successful history is not deleted on upgrade.
+func isProtectedCatalogue(item *corev1.ConfigMap, protectedHash string) bool {
+	if protectedHash == "" {
+		return false
+	}
+	if full := item.Annotations[annotationCatalogueHash]; full != "" {
+		return full == protectedHash
+	}
+
+	return item.Labels[labelHash] == hashLabelValue(protectedHash)
 }
 
 // catalogueTTL is how long an archive may live regardless of how few there

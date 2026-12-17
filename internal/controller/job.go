@@ -3,6 +3,7 @@ package controller
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -37,6 +38,34 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, 
 		prefix = prefix[:maxLen-len(short)]
 	}
 	return prefix + short
+}
+
+const annotationRunFingerprint = "migraine.gorangers.dev/run-fingerprint"
+
+// migrationRunFingerprint returns the full SHA-256 identity of the resolved
+// inputs that name and configure a migration Job. Job names carry only a
+// 10-hex-character digest; the annotation keeps all 64 hex characters so a
+// name collision is caught before an unrelated Job is adopted.
+func migrationRunFingerprint(attempt migrav1alpha1.MigrationAttemptStatus) string {
+	// JSON field order is deterministic and length-delimited, so inputs that
+	// contain the separator characters used in migrationJobName cannot collide
+	// by shifting bytes across field boundaries.
+	payload, _ := json.Marshal(struct {
+		Tag            string `json:"tag"`
+		MigrationTag   string `json:"migrationTag"`
+		MigrationsHash string `json:"migrationsHash"`
+		DeployID       string `json:"deployId"`
+		MigraineImage  string `json:"migraineImage"`
+	}{
+		Tag:            attempt.Tag,
+		MigrationTag:   attempt.MigrationTag,
+		MigrationsHash: attempt.MigrationsHash,
+		DeployID:       attempt.DeployID,
+		MigraineImage:  attempt.MigraineImage,
+	})
+	sum := sha256.Sum256(payload)
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // defaultJobTTL is the fallback TTL applied when MigraineRelease.spec.jobTTLSecondsAfterFinished
@@ -391,7 +420,11 @@ func buildMigrationJob(
 // jobOwnedByRelease reports whether the Job carries a controller owner
 // reference back to this exact MigraineRelease (matched by UID).
 func jobOwnedByRelease(job *batchv1.Job, release *migrav1alpha1.MigraineRelease) bool {
-	owner := metav1.GetControllerOf(job)
+	return controllerOwnedByRelease(job, release)
+}
+
+func controllerOwnedByRelease(obj metav1.Object, release *migrav1alpha1.MigraineRelease) bool {
+	owner := metav1.GetControllerOf(obj)
 	return owner != nil &&
 		owner.APIVersion == migrav1alpha1.GroupVersion.String() &&
 		owner.Kind == "MigraineRelease" &&

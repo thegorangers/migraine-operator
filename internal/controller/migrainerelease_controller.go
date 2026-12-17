@@ -442,9 +442,10 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
 }
 
-// refuseRunningJob fails closed while a recorded Running Job cannot be safely
-// observed or replaced. Keeping PhaseRunning (rather than Failed or Pending)
-// prevents the next reconcile from auto-recovering or adopting by name.
+// refuseRunningJob fails closed when a same-name Job cannot be proven to be
+// this release's run, either during AlreadyExists adoption or while observing
+// a recorded attempt. It records the reason without recording the foreign Job
+// or changing Phase, so the next reconcile neither adopts it nor auto-recovers.
 func (r *MigraineReleaseReconciler) refuseRunningJob(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
@@ -540,29 +541,52 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
+	if err := r.validateSourceArchive(ctx, release); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Set the resolved tag so buildMigrationJob uses it.
 	release.Spec.Tag = tag
 
+	attempt := &migrainev1alpha1.MigrationAttemptStatus{
+		Tag:            tag,
+		MigrationTag:   migrationTag,
+		MigrationsHash: migrationsHash,
+		DeployID:       deployId,
+		MigraineImage:  release.Spec.MigraineImage,
+	}
+	fingerprint := migrationRunFingerprint(*attempt)
 	jobName := migrationJobName(release.Name, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage)
 
 	// The archive to mount is the one that produced the schema in the database
 	// right now, which is what status records — not the catalogue of this run.
 	job := buildMigrationJob(release, migrationTag, jobName, release.Status.MigrationsHash)
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[annotationRunFingerprint] = fingerprint
+
 	if err := r.Create(ctx, job); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			// Another reconcile (or a previous one with stale cache) already created this Job.
-			// Adopt it: fetch the live Job so we can record its UID, then update status.
-			//
-			// NOTE on name-collision race: the adopted Job's UID is taken at
-			// face value. The deterministic jobName includes deployId (per-CI-run
-			// nonce), so a name collision implies one of: (a) our own retry
-			// hitting the cache, or (b) a third actor recreating under the same
-			// name+deployId — vanishingly unlikely. If (b) occurs the recovery
-			// branch above will catch it on the next reconcile when the
-			// recorded ObservedJobUID stops matching the (now-different) live UID.
-			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
+			// A deterministic 10-hex-character name can collide or be squatted
+			// by a third party. Adopt only a Job proven to belong to this
+			// release AND to carry the exact full run fingerprint.
 			if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: release.Namespace}, job); err != nil {
 				return ctrl.Result{}, fmt.Errorf("adopt existing job: %w", err)
+			}
+			if !jobOwnedByRelease(job, release) {
+				msg := fmt.Sprintf(
+					"Migration Job %s already exists with a different owner; refusing to adopt for release UID %s",
+					jobName, release.UID,
+				)
+				return r.refuseRunningJob(ctx, release, msg)
+			}
+			if got := job.Annotations[annotationRunFingerprint]; got != fingerprint {
+				msg := fmt.Sprintf(
+					"Migration Job %s already exists with a different run fingerprint (expected %s, found %s); refusing to adopt",
+					jobName, fingerprint, got,
+				)
+				return r.refuseRunningJob(ctx, release, msg)
 			}
 			if !job.DeletionTimestamp.IsZero() {
 				// A terminal Job deleted before retrying desired can still be
@@ -571,6 +595,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 					"job", jobName)
 				return ctrl.Result{RequeueAfter: requeueInterval}, nil
 			}
+			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
 		} else {
 			return ctrl.Result{}, err
 		}
@@ -631,7 +656,35 @@ func hashConfigMapData(data map[string]string) string {
 		_, _ = fmt.Fprintf(h, "%s=%s\n", k, data[k])
 	}
 
-	return fmt.Sprintf("sha256:%x", h.Sum(nil))[:24]
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
+}
+
+// validateSourceArchive rejects a malformed or unsafe ConfigMap catalogue
+// before a migration Job can be created to extract it in a pod.
+func (r *MigraineReleaseReconciler) validateSourceArchive(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+) error {
+	src := release.Spec.Source.ConfigMapRef
+	if src == nil {
+		return nil
+	}
+
+	var cm corev1.ConfigMap
+	if err := r.Get(ctx, types.NamespacedName{
+		Name: src.Name, Namespace: release.Namespace,
+	}, &cm); err != nil {
+		return fmt.Errorf("read source ConfigMap %s for archive validation: %w", src.Name, err)
+	}
+	data, ok := cm.Data[migrationsTarKey]
+	if !ok {
+		return fmt.Errorf("source ConfigMap %s is missing %s", src.Name, migrationsTarKey)
+	}
+	if err := validateCatalogueArchive(data); err != nil {
+		return fmt.Errorf("invalid catalogue archive in ConfigMap %s: %w", src.Name, err)
+	}
+
+	return nil
 }
 
 // recordedJobAlive checks whether the Job named in release.Status.JobName
@@ -648,7 +701,8 @@ func hashConfigMapData(data map[string]string) string {
 // created one). We accept this — the worst-case outcome is delayed
 // recovery by one reconcile cycle (10s), never a wrong recovery. The
 // reverse stale-NotFound case is benign: fall through to reconcileNewTag,
-// which catches the live Job via AlreadyExists and adopts.
+// which catches the live Job via AlreadyExists, verifies ownership and
+// fingerprint, and adopts it.
 func (r *MigraineReleaseReconciler) recordedJobAlive(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,

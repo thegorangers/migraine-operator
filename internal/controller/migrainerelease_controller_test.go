@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"archive/tar"
 	"context"
 	"testing"
 	"time"
@@ -90,6 +91,19 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 			Name:      existingName,
 			Namespace: release.Namespace,
 			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
+			Annotations: map[string]string{
+				annotationRunFingerprint: migrationRunFingerprint(migrav1alpha1.MigrationAttemptStatus{
+					Tag:           release.Spec.Tag,
+					MigraineImage: release.Spec.MigraineImage,
+				}),
+			},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1alpha1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
 		},
 	}
 
@@ -450,6 +464,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
 		Data: map[string]string{
+			migrationsTarKey:          validTestArchive(t),
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
 			"migraine.yaml":           "version: 1",
 		},
@@ -551,6 +566,7 @@ func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
 		Data: map[string]string{
+			migrationsTarKey:          validTestArchive(t),
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
 			"002_add_email.up.sql":    "ALTER TABLE users ADD COLUMN email TEXT;",
 		},
@@ -1069,7 +1085,7 @@ func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
 	}
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
-		Data:       map[string]string{"migrations.tar.b64": "dGVzdAo="},
+		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
@@ -1138,7 +1154,7 @@ func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 	}
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
-		Data:       map[string]string{"migrations.tar.b64": "dGVzdAo="},
+		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
@@ -1213,10 +1229,10 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	imageCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
 		Data: map[string]string{
-			"tag":                "v0.0.2-sha",
-			"migrationTag":       "v0.0.2",
-			"migrations.tar.b64": "dGVzdAo=",
-			"deployId":           "pipe1-job2",
+			"tag":            "v0.0.2-sha",
+			"migrationTag":   "v0.0.2",
+			migrationsTarKey: validTestArchive(t),
+			"deployId":       "pipe1-job2",
 		},
 	}
 	migrationsHash := hashConfigMapData(imageCM.Data)
@@ -1313,7 +1329,7 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{"migrations.tar.b64": "djEK"},
+		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	hashV1 := hashConfigMapData(migrationsCM.Data)
 
@@ -1338,7 +1354,9 @@ func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	assert.Equal(t, updated.Status.ObservedJobUID, updated.Status.Attempt.JobUID)
 
 	// CI moves desired forward while the v1.0.0 Job is still running.
-	migrationsCM.Data["migrations.tar.b64"] = "djIK"
+	migrationsCM.Data[migrationsTarKey] = encodeTar(t, testTarEntry{
+		name: "./v2/0002_next.up.sql", typeflag: tar.TypeReg, body: "SELECT 2;",
+	})
 	hashV2 := hashConfigMapData(migrationsCM.Data)
 	require.NotEqual(t, hashV1, hashV2)
 	require.NoError(t, cl.Update(ctx, migrationsCM))
@@ -1948,7 +1966,7 @@ func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{"migrations.tar.b64": "djIK"},
+		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	hashV2 := hashConfigMapData(migrationsCM.Data)
 
