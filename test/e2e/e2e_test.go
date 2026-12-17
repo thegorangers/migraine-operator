@@ -348,6 +348,8 @@ spec:
 				"e2e-image", "e2e-configmap", "-n", namespace, "--wait=true", "--timeout=60s"))
 			Expect(err).NotTo(HaveOccurred())
 		})
+
+		registerWebhookHARotationIt()
 	})
 })
 

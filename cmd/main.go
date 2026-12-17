@@ -18,13 +18,9 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"flag"
 	"fmt"
 	"os"
-	"slices"
-	"time"
 
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
@@ -157,9 +153,11 @@ func main() {
 	// blocking apply during a leader switch.
 	//
 	// cert-controller's rotator IS leader-gated (RequireLeaderElection: true
-	// below) — only the leader provisions/rotates the cert. Non-leaders pick up
-	// rotated certs via the projected Secret mount + fsnotify in webhook.Server
-	// (kubelet sync ~60s default).
+	// below) — only the leader rotates the cert stored in the Secret. Every
+	// replica (leader and non-leader) runs webhookcert.Syncer, which copies
+	// that Secret into the writable emptyDir CertDir via atomic file renames;
+	// webhook.Server's certwatcher reloads the new keypair via fsnotify
+	// without a pod restart.
 	//
 	// Regression test: internal/controller/webhook_ha_test.go.
 	if err := rotator.AddRotator(mgr, &rotator.CertRotator{
@@ -183,6 +181,20 @@ func main() {
 		RequireLeaderElection: true,
 	}); err != nil {
 		setupLog.Error(err, "Failed to set up webhook cert rotation")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&webhookcert.Syncer{
+		// Uncached reader: in namespaced mode the operator namespace may not
+		// be part of the manager cache's WATCH_NAMESPACES.
+		Client: mgr.GetAPIReader(),
+		SecretKey: types.NamespacedName{
+			Namespace: ns,
+			Name:      secretName,
+		},
+		DNSName: fmt.Sprintf("%s.%s.svc", serviceName, ns),
+		CertDir: webhookCertDir,
+	}); err != nil {
+		setupLog.Error(err, "Failed to set up webhook cert syncer")
 		os.Exit(1)
 	}
 
@@ -267,7 +279,7 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 	}
 
 	if !secretMissing {
-		if certPEM, keyPEM, caPEM, ok := readValidCertFromSecret(sec, dnsName); ok {
+		if certPEM, keyPEM, caPEM, ok := webhookcert.ReadValidCertFromSecret(sec, dnsName); ok {
 			return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
 		}
 	}
@@ -293,31 +305,6 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 		}
 	}
 	return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
-}
-
-func readValidCertFromSecret(sec corev1.Secret, dnsName string) (cert, key, ca []byte, ok bool) {
-	cert = sec.Data["tls.crt"]
-	key = sec.Data["tls.key"]
-	ca = sec.Data["ca.crt"]
-	if len(cert) == 0 || len(key) == 0 || len(ca) == 0 {
-		return nil, nil, nil, false
-	}
-	block, _ := pem.Decode(cert)
-	if block == nil {
-		return nil, nil, nil, false
-	}
-	parsed, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, nil, false
-	}
-	now := time.Now()
-	if now.Before(parsed.NotBefore) || now.After(parsed.NotAfter.Add(-7*24*time.Hour)) {
-		return nil, nil, nil, false
-	}
-	if slices.Contains(parsed.DNSNames, dnsName) {
-		return cert, key, ca, true
-	}
-	return nil, nil, nil, false
 }
 
 // getPodNamespace resolves the namespace the operator is running in. The pod

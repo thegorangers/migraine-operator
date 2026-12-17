@@ -1,12 +1,15 @@
 # Mount an emptyDir at the controller-runtime webhook server's default cert
-# directory + open the webhook port. The operator's embedded cert-controller
-# (cmd/main.go) writes the serving cert+key into this directory on startup
-# and persists them in the webhook-server-cert Secret for cross-restart and
-# cross-replica reuse.
+# directory + open the webhook port. The emptyDir stays writable (even with
+# readOnlyRootFilesystem=true) and lives for the pod's lifetime so the
+# operator's non-leader webhookcert.Syncer can atomically replace tls.crt,
+# tls.key, and ca.crt from the webhook-server-cert Secret on EVERY replica;
+# controller-runtime's certwatcher reloads the rotated pair via fsnotify
+# without a pod restart. A projected Secret volume is not used: it cannot be
+# written before the Secret exists and kubelet sync lags leader rotation.
 #
-# Using emptyDir (not a Secret volume) avoids the first-deploy chicken-and-egg:
-# the pod can start before the Secret exists, the operator generates the cert,
-# and controller-runtime's certwatcher picks it up off disk.
+# Using emptyDir (not a Secret volume) also avoids the first-deploy
+# chicken-and-egg: the pod can start before the Secret exists, the operator
+# generates the cert, and controller-runtime's certwatcher picks it up off disk.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
