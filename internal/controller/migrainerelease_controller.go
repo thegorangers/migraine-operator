@@ -260,14 +260,10 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	// A release upgraded mid-flight has only legacy JobName/UID. Backfill its
-	// snapshot once from the resolved inputs and persist it below; an existing
-	// snapshot is complete even where fields such as MigrationTag are empty.
-	if release.Status.Attempt == nil {
-		attempt = attemptWithResolvedInputs(
-			attempt, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage,
-		)
-	}
+	// A release upgraded mid-flight has only legacy JobName/UID and no
+	// recorded inputs. Never invent a snapshot from current desired state:
+	// the running Job may have been launched for an older tag.
+	legacyAttempt := release.Status.Attempt == nil
 
 	var job batchv1.Job
 	if err := r.Get(ctx, types.NamespacedName{
@@ -283,6 +279,65 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		}
 
 		return ctrl.Result{}, err
+	}
+
+	// Fail closed when a same-name Job carries a different UID: a third party
+	// deleted and recreated the Job, so its outcome belongs to someone else.
+	// Keep Running (not Failed/Pending, which would auto-recover or adopt by
+	// name) and leave Attempt and last-success untouched.
+	if attempt.JobUID != "" && job.UID != attempt.JobUID {
+		msg := fmt.Sprintf(
+			"Migration Job %s was replaced (expected UID %s, found %s); refusing to adopt or record its outcome",
+			job.Name, attempt.JobUID, job.UID,
+		)
+		log.Error(nil, "Migration Job UID mismatch, refusing to adopt",
+			"job", job.Name, "expectedUID", attempt.JobUID, "actualUID", job.UID)
+		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
+		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			setCondition(s, metav1.Condition{
+				Type:               migrainev1alpha1.ConditionReady,
+				Status:             metav1.ConditionFalse,
+				Reason:             migrainev1alpha1.ReasonMigrationJobReplaced,
+				Message:            msg,
+				ObservedGeneration: release.Generation,
+			})
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+
+		return ctrl.Result{}, fmt.Errorf("migration Job %s UID mismatch: expected %s, got %s",
+			job.Name, attempt.JobUID, job.UID)
+	}
+
+	// A legacy Running Job that reached a terminal state has unknown inputs.
+	// Do not attribute its outcome to current desired or last-success; queue
+	// the current desired state so the next reconcile runs it from scratch
+	// with a recorded Attempt (Migraine apply is the idempotency boundary).
+	if legacyAttempt && (isJobComplete(&job) || isJobFailed(&job)) {
+		result := resultSucceeded
+		if isJobFailed(&job) {
+			result = resultFailed
+		}
+		log.Info("Legacy migration Job finished with unknown inputs, queueing desired state",
+			"job", job.Name)
+		recordMigrationFinished(release.Namespace, release.Name, result, &job)
+		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhasePending)
+
+		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			s.Phase = migrainev1alpha1.PhasePending
+			setCondition(s, metav1.Condition{
+				Type:   migrainev1alpha1.ConditionReady,
+				Status: metav1.ConditionFalse,
+				Reason: migrainev1alpha1.ReasonMigrationQueued,
+				Message: "Legacy migration Job " + job.Name +
+					" finished with unknown inputs; current desired state is queued",
+				ObservedGeneration: release.Generation,
+			})
+		}); err != nil {
+			return ctrl.Result{}, err
+		}
+
+		return ctrl.Result{RequeueAfter: requeueInterval}, nil
 	}
 
 	// Check if the Job completed successfully.
@@ -362,7 +417,9 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// on a tick, and nothing else produces one while a migration runs.
 	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
 	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
-		s.Attempt = attempt.DeepCopy()
+		if !legacyAttempt {
+			s.Attempt = attempt.DeepCopy()
+		}
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,

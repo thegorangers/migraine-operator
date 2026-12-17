@@ -47,20 +47,19 @@ func TestObservedAttempt_FallsBackToLegacyJobFields(t *testing.T) {
 	assert.Empty(t, got.Tag)
 }
 
-func TestAttemptWithResolvedInputs_BackfillsLegacyWithoutAliasing(t *testing.T) {
-	legacy := &migrav1alpha1.MigrationAttemptStatus{
-		JobName: "legacy-job",
-		JobUID:  types.UID("legacy-uid"),
+func TestObservedAttempt_LegacyFallbackLeavesInputsUnknown(t *testing.T) {
+	status := migrav1alpha1.MigraineReleaseStatus{
+		JobName:        "legacy-job",
+		ObservedJobUID: types.UID("legacy-uid"),
 	}
 
-	filled := attemptWithResolvedInputs(legacy, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:1.0")
-	assert.Equal(t, "v1.0.0", filled.Tag)
-	assert.Equal(t, "v0.1.0", filled.MigrationTag)
-	assert.Equal(t, "sha256:abc", filled.MigrationsHash)
-	assert.Equal(t, "pipe-1", filled.DeployID)
-	assert.Equal(t, "migraine:1.0", filled.MigraineImage)
-	assert.Equal(t, "legacy-job", filled.JobName)
-	assert.Empty(t, legacy.Tag, "original legacy snapshot must not be mutated")
+	got := observedAttempt(&status)
+	require.NotNil(t, got)
+	assert.Equal(t, "legacy-job", got.JobName)
+	assert.Equal(t, types.UID("legacy-uid"), got.JobUID)
+	assert.Empty(t, got.Tag, "legacy fallback must not invent an input snapshot")
+	assert.Empty(t, got.MigrationsHash)
+	assert.Empty(t, got.MigraineImage)
 }
 
 func TestAttemptMatchesDesired(t *testing.T) {

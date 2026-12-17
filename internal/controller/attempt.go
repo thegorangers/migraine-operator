@@ -28,7 +28,9 @@ func newAttempt(
 // observedAttempt returns a copy of the active or last observed Job's input
 // snapshot. Releases upgraded mid-flight have no status.attempt yet, so fall
 // back to the legacy JobName/ObservedJobUID pair to keep observing, holding
-// deletion for, and recovering the already-running Job.
+// deletion for, and recovering the already-running Job. Input fields on that
+// fallback are intentionally empty: its inputs are unknown and must never be
+// guessed from current desired state.
 func observedAttempt(status *migrainev1alpha1.MigraineReleaseStatus) *migrainev1alpha1.MigrationAttemptStatus {
 	if status.Attempt != nil {
 		return status.Attempt.DeepCopy()
@@ -40,34 +42,6 @@ func observedAttempt(status *migrainev1alpha1.MigraineReleaseStatus) *migrainev1
 		JobName: status.JobName,
 		JobUID:  status.ObservedJobUID,
 	}
-}
-
-// attemptWithResolvedInputs backfills a legacy attempt (which recorded only
-// JobName and UID) from the currently resolved inputs. Before status.attempt
-// existed there was no separate snapshot, so the desired inputs observed on
-// upgrade are the best available record of the legacy Job's run. Fields
-// already present on the snapshot are preserved.
-func attemptWithResolvedInputs(
-	a *migrainev1alpha1.MigrationAttemptStatus,
-	tag, migrationTag, migrationsHash, deployID, migraineImage string,
-) *migrainev1alpha1.MigrationAttemptStatus {
-	out := a.DeepCopy()
-	if out.Tag == "" {
-		out.Tag = tag
-	}
-	if out.MigrationTag == "" {
-		out.MigrationTag = migrationTag
-	}
-	if out.MigrationsHash == "" {
-		out.MigrationsHash = migrationsHash
-	}
-	if out.DeployID == "" {
-		out.DeployID = deployID
-	}
-	if out.MigraineImage == "" {
-		out.MigraineImage = migraineImage
-	}
-	return out
 }
 
 // attemptMatchesDesired reports whether the resolved desired inputs still

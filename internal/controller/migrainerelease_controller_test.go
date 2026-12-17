@@ -180,6 +180,11 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 	release.Status = migrav1alpha1.MigraineReleaseStatus{
 		Phase:   migrav1alpha1.PhaseRunning,
 		JobName: "test-migrations-migrate-xyz",
+		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+			Tag:           "v1.2.0",
+			MigraineImage: release.Spec.MigraineImage,
+			JobName:       "test-migrations-migrate-xyz",
+		},
 	}
 
 	job := &batchv1.Job{
@@ -236,6 +241,10 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	release.Status = migrav1alpha1.MigraineReleaseStatus{
 		Phase:   migrav1alpha1.PhaseRunning,
 		JobName: "test-migrations-migrate-fail",
+		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+			Tag:     "v1.2.0",
+			JobName: "test-migrations-migrate-fail",
+		},
 	}
 
 	job := &batchv1.Job{
@@ -1534,4 +1543,237 @@ func TestRunningDesiredChangeDoesNotDeleteJob(t *testing.T) {
 	assert.Equal(t, jobKey.Name, updated.Status.JobName)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
+}
+
+// TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied covers
+// an upgrade where v1 started a Job, CI moved spec to v2, and the new
+// operator first observes the release while the v1 Job is still Running.
+// Without a recorded Attempt, the v1 outcome must never be attributed to v2.
+func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *testing.T) {
+	legacyJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "legacy-migrate-v1",
+			Namespace: "production",
+			UID:       types.UID("uid-legacy-v1"),
+		},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+		},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v2.0.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseRunning,
+		JobName:        legacyJob.Name,
+		ObservedJobUID: legacyJob.UID,
+		CurrentTag:     "v1.0.0",
+		MigrationsHash: "sha256:previous",
+		// Attempt is nil: the old operator did not record attempt inputs.
+	}
+
+	r, cl := newReconciler(release, legacyJob)
+	ctx := context.Background()
+
+	res, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter, "terminal legacy Job must requeue to run current desired")
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "legacy outcome must not move last-success to v2.0.0")
+	assert.Equal(t, "sha256:previous", updated.Status.MigrationsHash)
+	assert.Nil(t, updated.Status.Attempt, "must not invent an attempt snapshot from current desired")
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+
+	// Next reconcile runs the current desired state from scratch.
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 2, "current desired must get its own Job after unknown legacy Job finishes")
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+}
+
+// TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied pins that
+// even when desired still equals the legacy spec tag, an unknown legacy Job
+// is not treated as proof that the desired tag was applied.
+func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testing.T) {
+	legacyJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "legacy-migrate-same",
+			Namespace: "production",
+			UID:       types.UID("uid-legacy-same"),
+		},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+		},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v1.2.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseRunning,
+		JobName:        legacyJob.Name,
+		ObservedJobUID: legacyJob.UID,
+	}
+
+	r, cl := newReconciler(release, legacyJob)
+	ctx := context.Background()
+
+	res, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase,
+		"unknown legacy attempt must not mark desired Applied even when tags match")
+	assert.Empty(t, updated.Status.CurrentTag)
+	assert.Nil(t, updated.Status.Attempt)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.2.0", updated.Status.Attempt.Tag)
+}
+
+// TestLegacyRunningJobStillRunning_DoesNotInventAttempt verifies that merely
+// observing a running legacy Job does not persist guessed desired inputs.
+func TestLegacyRunningJobStillRunning_DoesNotInventAttempt(t *testing.T) {
+	legacyJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "legacy-migrate-running",
+			Namespace: "production",
+			UID:       types.UID("uid-legacy-running"),
+		},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v2.0.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseRunning,
+		JobName:        legacyJob.Name,
+		ObservedJobUID: legacyJob.UID,
+		CurrentTag:     "v1.0.0",
+	}
+
+	r, cl := newReconciler(release, legacyJob)
+	res, err := r.Reconcile(context.Background(), requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Nil(t, updated.Status.Attempt, "running legacy observation must not persist guessed inputs")
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+}
+
+// TestLegacyRunningJobFailure_DoesNotAttributeToDesired verifies a failed
+// legacy Job queues the current desired state instead of failing that desired tag.
+func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
+	legacyJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "legacy-migrate-failed",
+			Namespace: "production",
+			UID:       types.UID("uid-legacy-failed"),
+		},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}},
+		},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v2.0.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseRunning,
+		JobName:        legacyJob.Name,
+		ObservedJobUID: legacyJob.UID,
+		CurrentTag:     "v1.0.0",
+	}
+
+	r, cl := newReconciler(release, legacyJob)
+	ctx := context.Background()
+	res, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.NotEqual(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+	assert.Nil(t, updated.Status.Attempt)
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
+}
+
+// TestRunningJobReplacedUIDFailsClosed pins that a same-name Job with a
+// different UID is never adopted nor allowed to complete the recorded attempt.
+func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
+	replacementJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "migrations-migrate-abc",
+			Namespace: "production",
+			UID:       types.UID("uid-replacement"),
+		},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
+		},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v1.2.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:          migrav1alpha1.PhaseRunning,
+		JobName:        replacementJob.Name,
+		ObservedJobUID: types.UID("uid-original"),
+		CurrentTag:     "v1.0.0",
+		MigrationsHash: "sha256:old",
+		Attempt: &migrav1alpha1.MigrationAttemptStatus{
+			Tag:            "v1.0.0",
+			MigrationsHash: "sha256:old",
+			JobName:        replacementJob.Name,
+			JobUID:         types.UID("uid-original"),
+		},
+	}
+
+	r, cl := newReconciler(release, replacementJob)
+	ctx := context.Background()
+
+	for range 2 {
+		_, err := r.Reconcile(ctx, requestFor(release))
+		require.Error(t, err, "same-name different-UID Job on Running path must fail closed")
+
+		var updated migrav1alpha1.MigraineRelease
+		require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+		assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+		assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+		assert.Equal(t, "sha256:old", updated.Status.MigrationsHash)
+		assert.Equal(t, types.UID("uid-original"), updated.Status.ObservedJobUID)
+		require.NotNil(t, updated.Status.Attempt)
+		assert.Equal(t, types.UID("uid-original"), updated.Status.Attempt.JobUID)
+		cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+		require.NotNil(t, cond)
+		assert.Equal(t, metav1.ConditionFalse, cond.Status)
+		assert.Equal(t, migrav1alpha1.ReasonMigrationJobReplaced, cond.Reason)
+	}
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1, "must neither delete the unknown Job nor create a replacement behind its back")
 }
