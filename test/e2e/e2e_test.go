@@ -20,8 +20,13 @@ limitations under the License.
 package e2e
 
 import (
+	"archive/tar"
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -162,5 +167,221 @@ var _ = Describe("Manager", Ordered, func() {
 
 		// Metrics endpoint is disabled (--metrics-bind-address=0) in production.
 		// TLS metrics test removed — not applicable to this operator.
+
+		It("should run hardened image and ConfigMap migration jobs under restricted PSA", func() {
+			const (
+				migraineImage   = "migraine-e2e-verifier:v1.0.0"
+				sourceImage     = "migraine-e2e-source:v1.0.0"
+				dsnSentinelPass = "e2e-sentinel-password"
+			)
+
+			By("building a local application image with /migrations/changelog.yml and a CLI verifier")
+			buildDir, err := os.MkdirTemp("", "migraine-e2e-source-*")
+			Expect(err).NotTo(HaveOccurred())
+			defer os.RemoveAll(buildDir)
+
+			changelog := "version: v0.0.1\nrevisions: []\n"
+			Expect(os.MkdirAll(filepath.Join(buildDir, "migrations", "v0.0.1"), 0o755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(buildDir, "migrations", "changelog.yml"),
+				[]byte(changelog), 0o644)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(buildDir, "migrations", "v0.0.1", "0001_init.up.sql"),
+				[]byte("SELECT 1;\n"), 0o644)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(buildDir, "migrations", "v0.0.1", "0001_init.down.sql"),
+				[]byte("SELECT 1;\n"), 0o644)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(buildDir, "verify.sh"), []byte(`#!/bin/sh
+set -eu
+uid=$(id -u)
+[ "$uid" != "0" ] || { echo "expected non-root uid"; exit 1; }
+[ "$*" = "apply --yes -d /work/migrations" ] || { echo "unexpected args: $*"; exit 1; }
+[ ! -e /var/run/secrets/kubernetes.io/serviceaccount/token ] || { echo "serviceaccount token mounted"; exit 1; }
+if (touch /rootfs-must-be-readonly) 2>/dev/null; then echo "root filesystem is writable"; exit 1; fi
+[ -s /work/migrations/changelog.yml ] || { echo "missing /work/migrations/changelog.yml"; exit 1; }
+[ ! -e /work/migrations/migrations/changelog.yml ] || { echo "catalogue nested under basename"; exit 1; }
+echo "verified uid=$uid changelog=/work/migrations/changelog.yml"
+`), 0o644)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(buildDir, "Dockerfile"), []byte(`FROM alpine:3.21
+COPY migrations /migrations
+COPY verify.sh /verify.sh
+RUN chmod 0555 /verify.sh
+ENTRYPOINT ["/verify.sh"]
+`), 0o644)).To(Succeed())
+
+			_, err = utils.Run(exec.Command("docker", "build", "-t", sourceImage, buildDir))
+			Expect(err).NotTo(HaveOccurred(), "Failed to build source fixture image")
+			_, err = utils.Run(exec.Command("docker", "tag", sourceImage, migraineImage))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(utils.LoadImageToKindClusterWithName(sourceImage)).To(Succeed())
+			Expect(utils.LoadImageToKindClusterWithName(migraineImage)).To(Succeed())
+			// busybox:1.37 is pulled from Docker Hub by the cluster directly.
+
+			By("creating a dummy DSN secret and a ConfigMap source archive")
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "secret", "e2e-dsn",
+				"-n", namespace, "--ignore-not-found"))
+			_, err = utils.Run(exec.Command("kubectl", "create", "secret", "generic", "e2e-dsn",
+				"-n", namespace,
+				"--from-literal=dsn=postgres://migraine:"+dsnSentinelPass+"@127.0.0.1:5432/postgres?sslmode=disable"))
+			Expect(err).NotTo(HaveOccurred())
+
+			archiveB64 := buildCatalogueTarB64(GinkgoT(), changelog)
+			_, _ = utils.Run(exec.Command("kubectl", "delete", "configmap", "e2e-migrations",
+				"-n", namespace, "--ignore-not-found"))
+			_, err = utils.Run(exec.Command("kubectl", "create", "configmap", "e2e-migrations",
+				"-n", namespace, "--from-literal=migrations.tar.b64="+archiveB64))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("creating image-source and ConfigMap-source MigraineReleases")
+			manifest := fmt.Sprintf(`apiVersion: migraine.gorangers.dev/v1alpha1
+kind: MigraineRelease
+metadata:
+  name: e2e-image
+  namespace: %s
+spec:
+  tag: v1.0.0
+  source:
+    image: migraine-e2e-source
+    path: /migrations
+  migraineImage: %s
+  dsn:
+    secretRef:
+      name: e2e-dsn
+      key: dsn
+---
+apiVersion: migraine.gorangers.dev/v1alpha1
+kind: MigraineRelease
+metadata:
+  name: e2e-configmap
+  namespace: %s
+spec:
+  tag: v1.0.0
+  source:
+    configMapRef:
+      name: e2e-migrations
+  migraineImage: %s
+  dsn:
+    secretRef:
+      name: e2e-dsn
+      key: dsn
+`, namespace, migraineImage, namespace, migraineImage)
+			// The manager pod reports Running before the embedded webhook
+			// server finishes certificate setup and accepts conversion calls,
+			// so retry the idempotent apply until the webhook endpoint is up.
+			Eventually(func() error {
+				applyCmd := exec.Command("kubectl", "apply", "-f", "-")
+				applyCmd.Stdin = bytes.NewBufferString(manifest)
+				_, applyErr := utils.Run(applyCmd)
+				return applyErr
+			}, 1*time.Minute, 3*time.Second).Should(Succeed(), "Failed to create MigraineReleases")
+
+			for _, tc := range []struct {
+				release   string
+				initName  string
+				wantMount string
+			}{
+				{release: "e2e-image", initName: "copy-migrations", wantMount: `cp -r /migrations/. /work/migrations`},
+				{release: "e2e-configmap", initName: "untar-migrations", wantMount: "tar -xf - -C /work/migrations"},
+			} {
+				By(fmt.Sprintf("verifying restricted-PSA admission and catalogue extraction for %s", tc.release))
+				Eventually(func(g Gomega) {
+					podName := singleJobPodName(g, tc.release)
+
+					// Restricted PSA admitted the pod and the hardened fields
+					// survived into the actual scheduled pod spec.
+					specJSON := jsonpath(g, "pod", podName,
+						"{.spec.automountServiceAccountToken}|{.spec.securityContext.seccompProfile.type}|"+
+							"{.spec.securityContext.runAsNonRoot}|{.spec.securityContext.runAsUser}|"+
+							"{.spec.securityContext.fsGroup}")
+					g.Expect(specJSON).To(Equal("false|RuntimeDefault|true|1000|2000"))
+
+					initScript := jsonpath(g, "pod", podName,
+						`{.spec.initContainers[?(@.name=="`+tc.initName+`")].command}`)
+					g.Expect(initScript).To(ContainSubstring(tc.wantMount))
+					g.Expect(initScript).NotTo(ContainSubstring("777"))
+
+					// No pod was rejected or stuck on security configuration:
+					// both the init container and the verifier main container
+					// ran to completion as non-root with a read-only root FS.
+					phase := jsonpath(g, "pod", podName, "{.status.phase}")
+					initExit := jsonpath(g, "pod", podName,
+						`{.status.initContainerStatuses[?(@.name=="`+tc.initName+`")].state.terminated.exitCode}`)
+					mainExit := jsonpath(g, "pod", podName,
+						`{.status.containerStatuses[?(@.name=="migraine")].state.terminated.exitCode}`)
+					describe, _ := utils.Run(exec.Command("kubectl", "describe", "pod", podName, "-n", namespace))
+					g.Expect(phase).To(Equal("Succeeded"), "job pod phase\n%s", describe)
+					g.Expect(initExit).To(Equal("0"), "init container %s exit\n%s", tc.initName, describe)
+					g.Expect(mainExit).To(Equal("0"), "main container exit\n%s", describe)
+
+					logs, logErr := utils.Run(exec.Command("kubectl", "logs", podName,
+						"-c", "migraine", "-n", namespace))
+					g.Expect(logErr).NotTo(HaveOccurred())
+					g.Expect(logs).To(ContainSubstring("verified uid=1000 changelog=/work/migrations/changelog.yml"))
+					g.Expect(logs).NotTo(ContainSubstring(dsnSentinelPass))
+				}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+				// A completed Job transitions the release to Applied, and
+				// status diagnostics never echo the DSN value.
+				Eventually(func(g Gomega) {
+					g.Expect(jsonpath(g, "migrainerelease", tc.release, "{.status.phase}")).To(Equal("Applied"))
+				}).Should(Succeed())
+				statusOut, statusErr := utils.Run(exec.Command("kubectl", "get", "migrainerelease",
+					tc.release, "-n", namespace, "-o", "json"))
+				Expect(statusErr).NotTo(HaveOccurred())
+				Expect(statusOut).NotTo(ContainSubstring(dsnSentinelPass))
+			}
+		})
 	})
 })
+
+// singleJobPodName returns the single pod owned by the release's migration
+// Job. Job metadata labels are not copied onto pods by Kubernetes, so look up
+// the Job by the release label and then the pod by its job-name label.
+func singleJobPodName(g Gomega, releaseName string) string {
+	jobOut, err := utils.Run(exec.Command("kubectl", "get", "jobs", "-n", namespace,
+		"-l", "migraine.gorangers.dev/release="+releaseName,
+		"-o", "jsonpath={.items[*].metadata.name}"))
+	g.Expect(err).NotTo(HaveOccurred())
+	jobs := utils.GetNonEmptyLines(jobOut)
+	g.Expect(jobs).To(HaveLen(1))
+
+	for _, label := range []string{"batch.kubernetes.io/job-name", "job-name"} {
+		out, podErr := utils.Run(exec.Command("kubectl", "get", "pods", "-n", namespace,
+			"-l", label+"="+jobs[0],
+			"-o", "jsonpath={.items[*].metadata.name}"))
+		if podErr == nil {
+			if names := utils.GetNonEmptyLines(out); len(names) == 1 {
+				return names[0]
+			}
+		}
+	}
+	g.Expect(false).To(BeTrue(), "expected one pod for migration job %s", jobs[0])
+	return ""
+}
+
+func jsonpath(g Gomega, kind, name, path string) string {
+	out, err := utils.Run(exec.Command("kubectl", "get", kind, name, "-n", namespace,
+		"-o", "jsonpath="+path))
+	g.Expect(err).NotTo(HaveOccurred())
+	return out
+}
+
+// buildCatalogueTarB64 produces the base64-encoded tar CI stores in
+// ConfigMap.Data["migrations.tar.b64"], with changelog.yml at the tar root.
+func buildCatalogueTarB64(t GinkgoTInterface, changelog string) string {
+	t.Helper()
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, body := range map[string]string{
+		"./changelog.yml":             changelog,
+		"./v0.0.1/0001_init.up.sql":   "SELECT 1;\n",
+		"./v0.0.1/0001_init.down.sql": "SELECT 1;\n",
+	} {
+		Expect(tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(body)),
+		})).To(Succeed())
+		_, err := tw.Write([]byte(body))
+		Expect(err).NotTo(HaveOccurred())
+	}
+	Expect(tw.Close()).To(Succeed())
+
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}

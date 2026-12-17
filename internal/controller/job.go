@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
@@ -167,7 +168,40 @@ const (
 	applyCommand = "apply"
 	// migrationsVolumeName names the volume the catalogue is assembled in.
 	migrationsVolumeName = "migrations"
+	// migrationRunAsUser and migrationFSGroup give every container in the
+	// migration pod the same non-root identity. Application images commonly
+	// default to root, so the pod pins a non-root UID explicitly (restricted
+	// Pod Security requires runAsNonRoot regardless of the image's USER), and
+	// fsGroup makes kubelet grant the EmptyDir volumes group write access so
+	// the non-root init containers can populate them.
+	migrationRunAsUser int64 = 1000
+	migrationFSGroup   int64 = 2000
 )
+
+// migrationPodSecurityContext satisfies restricted Pod Security Standards
+// (seccomp RuntimeDefault, non-root execution) and lets the non-root init
+// containers write to the EmptyDir volumes through fsGroup.
+func migrationPodSecurityContext() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      ptr.To(migrationRunAsUser),
+		FSGroup:        ptr.To(migrationFSGroup),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+// migrationContainerSecurityContext applies to every init and main container:
+// no privilege escalation, no Linux capabilities, and a read-only root
+// filesystem. Only the EmptyDir catalogue/history volumes are writable.
+func migrationContainerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+		ReadOnlyRootFilesystem: ptr.To(true),
+	}
+}
 
 // HistoryConfigMapName is the archive holding the catalogue that produced the
 // currently applied schema, keyed by its content hash.
@@ -268,11 +302,14 @@ func buildMigrationJob(
 			},
 		}
 		initContainers = []corev1.Container{{
-			Name:      "untar-migrations",
-			Resources: defaultInitResources(),
-			Image:     "busybox:1.37",
+			Name:            "untar-migrations",
+			Resources:       defaultInitResources(),
+			Image:           "busybox:1.37",
+			SecurityContext: migrationContainerSecurityContext(),
+			// Minimal read permissions (u=rwX,go=rX) let the non-root migraine
+			// container read the catalogue without leaving world-writable files.
 			Command: []string{"sh", "-c", "base64 -d /raw/" + migrationsTarKey + " | tar -xf - -C " + migrationsMountPath +
-				" && chmod -R 777 " + migrationsMountPath},
+				" && chmod -R u=rwX,go=rX " + migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
@@ -287,10 +324,14 @@ func buildMigrationJob(
 		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
 
 		initContainers = []corev1.Container{{
-			Name:         "copy-migrations",
-			Resources:    defaultInitResources(),
-			Image:        appImage,
-			Command:      []string{"cp", "-r", sourcePath, migrationsMountPath},
+			Name:            "copy-migrations",
+			Resources:       defaultInitResources(),
+			Image:           appImage,
+			SecurityContext: migrationContainerSecurityContext(),
+			// Copy the *contents* of sourcePath ("/.") rather than the
+			// directory itself: the EmptyDir mount point already exists, so
+			// copying the directory would nest it as /work/migrations/<base>.
+			Command:      []string{"cp", "-r", path.Clean(sourcePath) + "/.", migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{migrationsMount},
 		}}
 		volumes = []corev1.Volume{{
@@ -345,11 +386,12 @@ func buildMigrationJob(
 		// The archive may be absent, so extraction must not fail the pod:
 		// missing history is a fallback, not an error.
 		initContainers = append(initContainers, corev1.Container{
-			Name:         "untar-history",
-			Resources:    defaultInitResources(),
-			Image:        "busybox:1.37",
-			Command:      []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
-			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
+			Name:            "untar-history",
+			Resources:       defaultInitResources(),
+			Image:           "busybox:1.37",
+			SecurityContext: migrationContainerSecurityContext(),
+			Command:         []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
+			VolumeMounts:    []corev1.VolumeMount{historyRawMount, historyMount},
 		})
 
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
@@ -391,12 +433,19 @@ func buildMigrationJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
 					ImagePullSecrets: pullSecrets,
-					InitContainers:   initContainers,
+					SecurityContext:  migrationPodSecurityContext(),
+					// Migration pods never call the Kubernetes API: the DSN comes
+					// from a Secret-backed env var and the catalogue from volumes.
+					// Leave ServiceAccountName empty (default) and never mount a
+					// ServiceAccount token, even if a namespace sets one up.
+					AutomountServiceAccountToken: ptr.To(false),
+					InitContainers:               initContainers,
 					Containers: []corev1.Container{{
-						Name:      "migraine",
-						Resources: migrationResources(release),
-						Image:     release.Spec.MigraineImage,
-						Args:      buildMigraineArgs(migrationTag),
+						Name:            "migraine",
+						Resources:       migrationResources(release),
+						Image:           release.Spec.MigraineImage,
+						SecurityContext: migrationContainerSecurityContext(),
+						Args:            buildMigraineArgs(migrationTag),
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
@@ -456,6 +505,6 @@ func HistoryExtractScript(rawDir, destDir string) string {
 
 	return "if [ -f " + archive + " ]; then " +
 		"base64 -d " + archive + " | tar -xf - -C " + destDir +
-		" && chmod -R 755 " + destDir + "; " +
+		" && chmod -R u=rwX,go=rX " + destDir + "; " +
 		"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"
 }
