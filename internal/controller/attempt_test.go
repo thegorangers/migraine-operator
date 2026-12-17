@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
 
 func TestObservedAttempt_PrefersImmutableSnapshot(t *testing.T) {
@@ -119,6 +120,13 @@ func TestFinalizer_HoldsDeletionForAttemptJobWhenLegacyJobNameDiffers(t *testing
 			Name:      "attempt-job",
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-attempt"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
 		},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{

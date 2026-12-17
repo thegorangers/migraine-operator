@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -82,7 +83,14 @@ func TestReconcile_DeletionBlockedWhileMigrationRunning(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migrations-migrate-inflight",
 			Namespace: release.Namespace,
-			UID:       types.UID("uid-inflight"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
+			UID: types.UID("uid-inflight"),
 		},
 		// No terminal condition: still applying.
 	}
@@ -124,7 +132,14 @@ func TestReconcile_DeletionProceedsWhenJobComplete(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migrations-migrate-done",
 			Namespace: release.Namespace,
-			UID:       types.UID("uid-done"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
+			UID: types.UID("uid-done"),
 		},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},
@@ -187,6 +202,60 @@ func TestReconcile_DeletionProceedsWhenRecordedJobVanished(t *testing.T) {
 		"a vanished Job cannot be waited on; got err=%v", err)
 }
 
+// Deletion protection follows the actual active owned Job, not Phase alone:
+// even if an earlier error left Phase=Failed, an active owned Job still holds
+// deletion, whereas an active foreign Job does not.
+func TestDeletionHoldDependsOnActiveOwnedJobNotPhase(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ownerID types.UID
+		hold    bool
+	}{
+		{"active owned job holds despite Failed phase", "test-uid-123", true},
+		{"active foreign job does not hold", "uid-other-release", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := newDeletingRelease()
+			job := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-migrations-migrate-active",
+					Namespace: release.Namespace,
+					UID:       types.UID("uid-active"),
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: migrav1.GroupVersion.String(),
+						Kind:       "MigraineRelease",
+						Name:       release.Name,
+						UID:        tc.ownerID,
+						Controller: ptr.To(true),
+					}},
+				},
+			}
+			release.Status = migrav1.MigraineReleaseStatus{
+				Phase:          migrav1.PhaseFailed,
+				JobName:        job.Name,
+				ObservedJobUID: job.UID,
+			}
+
+			r, cl := newReconciler(release, job)
+			res, err := r.Reconcile(context.Background(), requestFor(release))
+			require.NoError(t, err)
+
+			var updated migrav1.MigraineRelease
+			getErr := cl.Get(context.Background(), requestFor(release).NamespacedName, &updated)
+			if !tc.hold {
+				assert.True(t, apierrors.IsNotFound(getErr))
+				return
+			}
+			require.NoError(t, getErr)
+			assert.Positive(t, res.RequeueAfter)
+			assert.Contains(t, updated.Finalizers, migrationFinalizer)
+			cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
+			require.NotNil(t, cond)
+			assert.Equal(t, migrav1.ReasonDeletionPending, cond.Reason)
+		})
+	}
+}
+
 // Escape hatch. A migration wedged on a lock would otherwise make the release
 // undeletable forever — trading a data-safety failure for an availability one.
 func TestReconcile_ForceAnnotationReleasesStuckMigration(t *testing.T) {
@@ -196,7 +265,14 @@ func TestReconcile_ForceAnnotationReleasesStuckMigration(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migrations-migrate-wedged",
 			Namespace: release.Namespace,
-			UID:       types.UID("uid-wedged"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
+			UID: types.UID("uid-wedged"),
 		},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
@@ -225,7 +301,14 @@ func TestReconcile_ForceAnnotationFailsClosedOnJunkValue(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-migrations-migrate-inflight",
 			Namespace: release.Namespace,
-			UID:       types.UID("uid-inflight"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
+			UID: types.UID("uid-inflight"),
 		},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{

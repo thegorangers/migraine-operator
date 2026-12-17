@@ -133,7 +133,7 @@ func TestArchiveCatalogue_StoresTheRealPayloadKeyedByHash(t *testing.T) {
 	ctx := context.Background()
 
 	hash := realMigrationsHash(t)
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", hash))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", hash, sourceConfigMap(t, ns).Data))
 
 	var archive corev1.ConfigMap
 	require.NoError(t, k8sClient.Get(ctx,
@@ -149,8 +149,8 @@ func TestArchiveCatalogue_SameTagDifferentCatalogues(t *testing.T) {
 	r, ns := newHistoryFixture(t)
 	ctx := context.Background()
 
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:aaaaaaaaaaaaaaaaaa"))
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:bbbbbbbbbbbbbbbbbb"))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:aaaaaaaaaaaaaaaaaa", sourceConfigMap(t, ns).Data))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:bbbbbbbbbbbbbbbbbb", sourceConfigMap(t, ns).Data))
 
 	require.Len(t, archiveNames(t, k8sClient, ns), 2, "one tag must not overwrite another catalogue")
 }
@@ -171,13 +171,13 @@ func TestEvictOldCatalogues_KeepsTheAppliedOne(t *testing.T) {
 	release := releaseWithSource(t, ns, &limit)
 
 	applied := "sha256:0000000000oldest"
-	require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", applied))
+	require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", applied, sourceConfigMap(t, ns).Data))
 	release.Status.MigrationsHash = applied
 
 	newer := []string{"sha256:1111111111second", "sha256:2222222222third0", "sha256:3333333333fourth"}
 	for i, h := range newer {
 		ageArchivesBy(t, ns, time.Duration(len(newer)-i)*time.Second)
-		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.2", h))
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.2", h, sourceConfigMap(t, ns).Data))
 	}
 
 	names := archiveNames(t, k8sClient, ns)
@@ -214,7 +214,7 @@ func TestArchiveCatalogue_ZeroLimitDisables(t *testing.T) {
 
 	zero := int32(0)
 	require.NoError(t, r.archiveCatalogue(context.Background(),
-		releaseWithSource(t, ns, &zero), "v0.0.1", realMigrationsHash(t)))
+		releaseWithSource(t, ns, &zero), "v0.0.1", realMigrationsHash(t), sourceConfigMap(t, ns).Data))
 
 	require.Empty(t, archiveNames(t, k8sClient, ns))
 }
@@ -390,8 +390,8 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 		release := releaseWithSource(t, ns, nil)
 		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
 
-		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash))
-		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash))
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data))
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data))
 		require.Len(t, archiveNames(t, k8sClient, ns), 1)
 	})
 
@@ -416,7 +416,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 		}
 		require.NoError(t, k8sClient.Create(ctx, foreign))
 
-		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash)
+		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data)
 		require.ErrorContains(t, err, "owner")
 	})
 
@@ -441,7 +441,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 		}
 		require.NoError(t, k8sClient.Create(ctx, tampered))
 
-		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash)
+		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data)
 		require.ErrorContains(t, err, "contents")
 	})
 }
@@ -456,7 +456,7 @@ func TestArchiveCatalogue_RejectsInvalidArchive(t *testing.T) {
 	})
 	require.NoError(t, k8sClient.Update(context.Background(), src))
 
-	err := r.archiveCatalogue(context.Background(), release, "v0.0.1", "sha256:bad")
+	err := r.archiveCatalogue(context.Background(), release, "v0.0.1", "sha256:bad", src.Data)
 	require.ErrorContains(t, err, "catalogue archive")
 	require.Empty(t, archiveNames(t, k8sClient, ns))
 }

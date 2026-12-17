@@ -301,7 +301,9 @@ func buildMigrationJob(
 				VolumeSource: corev1.VolumeSource{
 					ConfigMap: &corev1.ConfigMapVolumeSource{
 						LocalObjectReference: corev1.LocalObjectReference{
-							Name: release.Spec.Source.ConfigMapRef.Name,
+							// Mount the immutable per-attempt snapshot created from
+							// the validated bytes, never the mutable source ConfigMap.
+							Name: sourceSnapshotConfigMapName(jobName),
 						},
 					},
 				},

@@ -53,6 +53,12 @@ Important distinctions:
   the `Ready` condition unchanged: a new release stays unset, a queued release
   stays `Pending` (`MigrationQueued`), and an already-applied release stays
   `Applied`. The catalogue-archiving step may still update `status.archiveError`.
+  While a Job is already `Running`, a temporary `tagFrom` or `migrationTagFrom`
+  resolution error (missing ConfigMap, missing/empty key) never moves the
+  release out of `Running`: the controller keeps observing the active
+  `status.attempt` Job, keeps the deletion finalizer armed, and starts no
+  second Job. Once the ConfigMap is restored, a changed desired state starts
+  only after the old Job reaches a terminal state.
 - **A stuck pod is `Running`, not `Pending`.** Image-pull failures and
   unschedulable pods keep the phase `Running` and refine the reason to
   `ImagePullError` or `SchedulingStalled`.
@@ -71,11 +77,11 @@ Desired inputs and observed runs are deliberately separated:
   `status.currentMigrationTag`, and `status.migrationsHash` are updated **only
   when a Job completes successfully**. A failed run leaves them pointing at the
   last applied schema. `status.migrationsHash` also selects which archived
-  catalogue ConfigMap is mounted as the rollback history directory
-  (`--history-dir`) for the next run; `historyLimit` and
-  `catalogueTTLSeconds` never evict the archive matching the last successful
-  hash. `status.archiveError` records catalogue-archive failures without
-  blocking the migration itself.
+  catalogue ConfigMap is mounted at `/work/history` for the next run (the CLI
+  finds `/work/history` by default; the Operator passes no `--history-dir`
+  argument); `historyLimit` and `catalogueTTLSeconds` never evict the archive
+  matching the last successful hash. `status.archiveError` records
+  catalogue-archive failures without blocking the migration itself.
 - **Observed run snapshot:** `status.attempt` stores the immutable inputs that
   named and built the active (or most recently finished) Job:
   `tag`, `migrationTag`, `migrationsHash`, `deployId`, `migraineImage`,
@@ -127,11 +133,19 @@ Desired inputs and observed runs are deliberately separated:
   is never adopted or allowed to write an outcome: `reconcileRunningJob`
   immediately fails closed with `MigrationJobReplaced` without entering the
   Failed-recovery path.
-- **ConfigMap source safety:** a `source.configMapRef` catalogue
-  (`migrations.tar.b64`) is decoded and checked before any Job is created:
-  only regular files and directories with clean relative paths are accepted.
-  Absolute paths, `..` traversal, backslashes, symlinks, hardlinks, and
-  device/FIFO entries are rejected up front.
+- **ConfigMap source safety and per-attempt snapshots:** a `source.configMapRef`
+  catalogue (`migrations.tar.b64`) is read once per run, and that exact payload
+  is hashed (`migrationsHash`), validated, and used for both the history
+  archive and the migration Job. Only regular files and directories with clean
+  relative paths are accepted; absolute paths, `..` traversal, backslashes,
+  symlinks, hardlinks, and device/FIFO entries are rejected up front. Before
+  creating a Job, the controller writes the validated bytes to an owned,
+  immutable per-attempt snapshot ConfigMap (`<jobName>-source`, independent of
+  `historyLimit`) and mounts that snapshot rather than the mutable source.
+  Snapshot creation and post-crash adoption are deterministic and verify the
+  release owner UID, full run fingerprint, `immutable=true`, and exact payload.
+  Superseded snapshots are pruned when a subsequent attempt starts, and source
+  edits after Job creation never change the bytes the Pod extracts.
 
 ## Deploy ID (`spec.deployIdFrom`)
 
@@ -164,9 +178,9 @@ migraine apply --yes -d /work/migrations [--tag <migrationTag>]
   `migraine fmt` in the service repository before building the image or
   ConfigMap artifact.
 - **Rollback preflight:** `--tag <earlier-tag>` resolves every required `.down.sql`
-  (reviewed archive from `--history-dir` first, database snapshot second)
-  before making the first change. Missing, empty, or comment-only DOWN files
-  abort before the schema is touched.
+  (reviewed archive from the default `/work/history` directory first, database
+  snapshot second) before making the first change. Missing, empty, or
+  comment-only DOWN files abort before the schema is touched.
 - **Non-transactional failures and `migraine repair`:** for unwrapped SQL,
   migraine commits a marker to `migraine_repair_operations` before running the
   statement and deletes it only after revision bookkeeping succeeds. A crash or
@@ -183,10 +197,13 @@ migraine apply --yes -d /work/migrations [--tag <migrationTag>]
 
 Every reconciled release carries the finalizer
 `migraine.gorangers.dev/migration-protection`. Deleting a release whose
-recorded Job is still active is accepted by the API server but held with
+recorded `status.attempt` Job (or legacy `status.jobName`) is still active and
+owned by that release is accepted by the API server but held with
 `Ready=False`, reason `DeletionPending`; the Job keeps running and the delete
-completes once the Job reaches a terminal state. If the Job state cannot be
-read due to an API error, deletion errs on the side of holding.
+completes once the Job reaches a terminal state. The hold checks the actual
+active owned Job rather than `status.phase` alone, so a transient resolution
+error cannot release an in-flight migration. If the Job state cannot be read
+due to an API error, deletion errs on the side of holding.
 
 Annotating the release with `migraine.gorangers.dev/force-delete=true` releases
 the finalizer immediately. Kubernetes then garbage-collects the Job and kills

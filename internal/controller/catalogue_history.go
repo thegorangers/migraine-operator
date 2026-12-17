@@ -40,25 +40,22 @@ const defaultHistoryLimit = 3
 // Deployment does by keeping old ReplicaSets: history is what lets a
 // declarative controller converge backwards.
 func (r *MigraineReleaseReconciler) archiveCatalogue(
-	ctx context.Context, release *migrav1.MigraineRelease, migrationTag, migrationsHash string,
+	ctx context.Context,
+	release *migrav1.MigraineRelease,
+	migrationTag, migrationsHash string,
+	sourceData map[string]string,
 ) error {
 	if migrationsHash == "" || historyLimit(release) == 0 {
 		return nil
 	}
 
-	src := release.Spec.Source.ConfigMapRef
-	if src == nil {
-		// Image mode carries its catalogue in the application image, which the
-		// operator does not unpack; nothing to archive here.
+	// sourceData was read and validated once for this run; archiving from the
+	// same map guarantees the history archive matches the attempt's full hash.
+	if sourceData == nil {
 		return nil
 	}
 
-	var payload corev1.ConfigMap
-	if err := r.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: src.Name}, &payload); err != nil {
-		return fmt.Errorf("read source ConfigMap %s: %w", src.Name, err)
-	}
-
-	data, ok := payload.Data[migrationsTarKey]
+	data, ok := sourceData[migrationsTarKey]
 	if !ok {
 		return nil
 	}
@@ -129,7 +126,15 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 		return fmt.Errorf("list catalogue archives: %w", err)
 	}
 
-	keep := archives.Items
+	// Per-attempt source snapshots carry labelRelease too, but they are a
+	// correctness boundary for running Jobs, not rollback history.
+	keep := make([]corev1.ConfigMap, 0, len(archives.Items))
+	for _, item := range archives.Items {
+		if item.Labels[labelSourceSnapshot] == labelValueTrue {
+			continue
+		}
+		keep = append(keep, item)
+	}
 	ttl := catalogueTTL(release)
 
 	// Two independent bounds, so the cheap early exit only applies when

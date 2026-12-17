@@ -147,7 +147,10 @@ func writeCertFiles(certDir string, cert, key, ca []byte, afterCommit func(commi
 
 	for i, sf := range staged {
 		if err := os.Rename(sf.tmp, filepath.Join(certDir, sf.name)); err != nil {
-			return fmt.Errorf("replace %s (rolled back): %w", sf.name, rollbackFiles(certDir, staged[:i], previous, existed))
+			if rbErr := rollbackFiles(certDir, staged[:i], previous, existed); rbErr != nil {
+				return fmt.Errorf("replace %s: %w", sf.name, errors.Join(err, rbErr))
+			}
+			return fmt.Errorf("replace %s (rolled back): %w", sf.name, err)
 		}
 		if afterCommit != nil {
 			if err := afterCommit(i); err != nil {

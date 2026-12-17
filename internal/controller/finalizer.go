@@ -79,16 +79,15 @@ func (r *MigraineReleaseReconciler) deletionHold(
 	ctx context.Context,
 	release *migrainev1.MigraineRelease,
 ) (bool, string) {
-	if release.Annotations[forceDeleteAnnotation] == "true" {
+	if release.Annotations[forceDeleteAnnotation] == labelValueTrue {
 		// Deliberately exact-match: a typo must not silently disarm the
 		// protection this whole file exists to provide.
 		return false, ""
 	}
 
-	if release.Status.Phase != migrainev1.PhaseRunning {
-		return false, ""
-	}
-
+	// Protection follows the actual active owned Job rather than Phase alone:
+	// a transient tagFrom/migrationTagFrom error (or a lagging status write)
+	// must never release an in-flight migration to the garbage collector.
 	// A Job we cannot see cannot be waited on. recordedJob also treats a UID
 	// mismatch as gone, which is what we want: a Job replaced by a third party
 	// is not the transaction we were protecting.
@@ -103,7 +102,7 @@ func (r *MigraineReleaseReconciler) deletionHold(
 		return true, "Cannot determine whether migration Job " +
 			jobName + " is still running: " + err.Error()
 	}
-	if job == nil {
+	if job == nil || !jobOwnedByRelease(job, release) {
 		return false, ""
 	}
 

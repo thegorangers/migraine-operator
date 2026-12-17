@@ -500,7 +500,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 	require.Len(t, job.Spec.Template.Spec.Volumes, 2)
 	assert.Equal(t, "migrations-raw", job.Spec.Template.Spec.Volumes[0].Name)
 	assert.NotNil(t, job.Spec.Template.Spec.Volumes[0].ConfigMap)
-	assert.Equal(t, "svc-migrations", job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
+	assert.Equal(t, sourceSnapshotConfigMapName(job.Name), job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
 	assert.Equal(t, "migrations", job.Spec.Template.Spec.Volumes[1].Name)
 	assert.NotNil(t, job.Spec.Template.Spec.Volumes[1].EmptyDir)
 }
@@ -2251,4 +2251,137 @@ func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
 	require.NotNil(t, updated.Status.LastTransitionTime)
 	assert.True(t, updated.Status.LastTransitionTime.After(past.Time),
 		"LastTransitionTime must advance on a real phase change")
+}
+
+// A temporary tagFrom failure while a Job is Running must not move the
+// release out of Running, disarm deletion protection, or start a second Job.
+// A changed desired tag restored from the ConfigMap queues only after the old
+// Job reaches a terminal state.
+func TestRunningTagFromResolutionErrorKeepsRunningAndQueuesChangedDesired(t *testing.T) {
+	svcCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
+		Data:       map[string]string{"tag": "v1.0.0"},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = ""
+	release.Spec.TagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
+	}
+
+	r, cl := newReconciler(release, svcCM)
+	ctx := context.Background()
+	req := requestFor(release)
+
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	var updated migrav1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	require.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
+	oldJobName := updated.Status.JobName
+	oldJobUID := updated.Status.ObservedJobUID
+
+	// tagFrom temporarily loses its ConfigMap: phase must stay Running.
+	svcCM.Data = map[string]string{}
+	require.NoError(t, cl.Update(ctx, svcCM))
+	_, err = r.Reconcile(ctx, req)
+	require.Error(t, err, "tag resolution failure still backs off")
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase,
+		"Running must not flip to Failed during a temporary tagFrom outage")
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, oldJobName, updated.Status.Attempt.JobName)
+	assert.Equal(t, oldJobUID, updated.Status.Attempt.JobUID)
+
+	// Desired changes to v2.0.0 while the old Job is still running: no second Job.
+	svcCM.Data = map[string]string{"tag": "v2.0.0"}
+	require.NoError(t, cl.Update(ctx, svcCM))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1, "changed desired must wait for the running Job")
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
+
+	// Old Job completes: outcome belongs to v1.0.0, and the next reconcile runs v2.0.0.
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+	assert.NotEqual(t, "v2.0.0", updated.Status.CurrentTag)
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1, "new Job waits until after terminal outcome is recorded")
+
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 2, "restored changed desired starts once the old Job is terminal")
+}
+
+// Same Running guarantee for migrationTagFrom, including deleting the release
+// while migrationTag resolution is failing: the finalizer must hold until the
+// active owned Job reaches a terminal state.
+func TestRunningMigrationTagResolutionErrorKeepsRunningAndHoldsDeletion(t *testing.T) {
+	svcCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-release", Namespace: "production"},
+		Data:       map[string]string{"migrationTag": "v0.0.1"},
+	}
+	release := newTestRelease()
+	release.Spec.MigrationTagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-release", Key: "migrationTag"},
+	}
+
+	r, cl := newReconciler(release, svcCM)
+	ctx := context.Background()
+	req := requestFor(release)
+
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+
+	var updated migrav1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	require.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v0.0.1", updated.Status.Attempt.MigrationTag)
+	oldJobName := updated.Status.JobName
+
+	// migrationTag resolves empty temporarily: phase must stay Running.
+	svcCM.Data["migrationTag"] = ""
+	require.NoError(t, cl.Update(ctx, svcCM))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated))
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase,
+		"Running must not flip to Failed during a temporary migrationTagFrom outage")
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+
+	// Request deletion while migrationTag resolution is still empty.
+	require.NoError(t, cl.Delete(ctx, &updated))
+	res, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+	require.NoError(t, cl.Get(ctx, req.NamespacedName, &updated),
+		"active migration Job must hold the finalizer even after a resolution error")
+	assert.Contains(t, updated.Finalizers, migrationFinalizer)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1.ReasonDeletionPending, cond.Reason)
+	var job batchv1.Job
+	require.NoError(t, cl.Get(ctx, types.NamespacedName{Name: oldJobName, Namespace: updated.Namespace}, &job))
+
+	// Once the active Job completes, deletion proceeds.
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+	_, err = r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	err = cl.Get(ctx, req.NamespacedName, &updated)
+	assert.True(t, apierrors.IsNotFound(err), "finalizer releases once the active Job is terminal")
 }

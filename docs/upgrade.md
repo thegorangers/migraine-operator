@@ -141,12 +141,20 @@ installed is **not** transparent:
 - `v1.6.0` serves conversion for `v1beta1` (its storage hub), **not** the new
   `v1` hub. Once `v1` is the CRD storage version, the `/convert` endpoint on
   `v1.6.0` pods cannot convert `v1` ↔ `v1beta1`.
-- If you must roll back after the CRD update, either:
+- **Do not restore the pre-`v1` CRD definition or webhook configuration.**
+  Schema comparison alone is insufficient: once `v1` is the storage
+  version, existing objects may be persisted as `v1`, which `v1.6.0` cannot
+  convert. This release provides no CRD storage-version downgrade procedure.
+- If you must roll back after the CRD update, keep the `v1` CRD and a
+  `v1`-capable conversion endpoint in place:
   1. Keep at least one candidate (`v1`-capable) pod serving the webhook Service
-     until the rollback plan is complete, or
-  2. Scale down writes, restore the pre-upgrade CRD definition, and roll back
-     the controller together — after confirming no objects require `v1`-only
-     schema handling.
+     while rolling back only non-conversion components, or
+  2. Pause reconciliation (scale the controller down) and fix forward to a
+     working `v1`-capable release rather than reverting the CRD/webhook.
+
+  Downgrading the stored objects and CRD storage version would require an
+  explicit, separately tested storage-migration procedure; none is claimed or
+  supported here.
 
 Never strip the `migraine.gorangers.dev/migration-protection` finalizer to
 force a rollback while a migration is running; doing so lets Kubernetes

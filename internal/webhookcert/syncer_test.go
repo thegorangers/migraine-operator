@@ -267,6 +267,40 @@ func TestWriteCertFilesRollsBackOnMidCommitFailure(t *testing.T) {
 	}
 }
 
+func TestWriteCertFilesRenameFailurePreservesCauseAndRollsBack(t *testing.T) {
+	ca1, _, cert1, key1, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+	ca2, _, cert2, key2, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	require.NoError(t, WriteCertFiles(dir, cert1, key1, ca1))
+
+	// Replace the second target (tls.key) with a directory after the first
+	// rename commits, forcing the next os.Rename to fail with EISDIR while
+	// rolling back the already-replaced ca.crt succeeds.
+	err = writeCertFiles(dir, cert2, key2, ca2, func(commitIdx int) error {
+		if commitIdx == 0 {
+			keyPath := filepath.Join(dir, KeyFileName)
+			if rmErr := os.Remove(keyPath); rmErr != nil {
+				return rmErr
+			}
+			return os.Mkdir(keyPath, 0o755)
+		}
+		return nil
+	})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "%!w(", "successful rollback must not format a nil error with %%w")
+	var linkErr *os.LinkError
+	require.ErrorAs(t, err, &linkErr, "original rename error must be preserved")
+	assert.Equal(t, "rename", linkErr.Op)
+
+	// Roll back left ca.crt at its previous contents and cleaned up staging files.
+	gotCA, readErr := os.ReadFile(filepath.Join(dir, CAFileName))
+	require.NoError(t, readErr)
+	assert.Equal(t, ca1, gotCA)
+}
+
 func TestSyncerFailedRotationPreservesStoreAndDisk(t *testing.T) {
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))

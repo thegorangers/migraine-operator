@@ -121,7 +121,7 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 	require.Len(t, job.Spec.Template.Spec.Volumes, 2)
 	assert.Equal(t, "migrations-raw", job.Spec.Template.Spec.Volumes[0].Name)
 	require.NotNil(t, job.Spec.Template.Spec.Volumes[0].ConfigMap)
-	assert.Equal(t, "my-migrations", job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
+	assert.Equal(t, sourceSnapshotConfigMapName("test-job"), job.Spec.Template.Spec.Volumes[0].ConfigMap.Name)
 	assert.Equal(t, "migrations", job.Spec.Template.Spec.Volumes[1].Name)
 	require.NotNil(t, job.Spec.Template.Spec.Volumes[1].EmptyDir)
 
