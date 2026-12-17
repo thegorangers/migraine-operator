@@ -12,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 )
@@ -84,6 +85,13 @@ func TestReconcile_CompletedMigrationClearsElapsedSeconds(t *testing.T) {
 			Name:      "test-migrations-migrate-done",
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-done"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1alpha1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
 		},
 		Status: batchv1.JobStatus{
 			StartTime:      &start,
@@ -121,6 +129,13 @@ func TestReconcile_FailedMigrationIsCounted(t *testing.T) {
 			Name:      "test-migrations-migrate-bad",
 			Namespace: release.Namespace,
 			UID:       types.UID("uid-bad"),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1alpha1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       release.Name,
+				UID:        release.UID,
+				Controller: ptr.To(true),
+			}},
 		},
 		Status: batchv1.JobStatus{
 			StartTime:  &start,

@@ -388,6 +388,16 @@ func buildMigrationJob(
 	}
 }
 
+// jobOwnedByRelease reports whether the Job carries a controller owner
+// reference back to this exact MigraineRelease (matched by UID).
+func jobOwnedByRelease(job *batchv1.Job, release *migrav1alpha1.MigraineRelease) bool {
+	owner := metav1.GetControllerOf(job)
+	return owner != nil &&
+		owner.APIVersion == migrav1alpha1.GroupVersion.String() &&
+		owner.Kind == "MigraineRelease" &&
+		owner.UID == release.UID
+}
+
 func buildMigraineArgs(migrationTag string) []string {
 	args := []string{applyCommand, yesFlag, "-d", migrationsMountPath}
 	if migrationTag != "" {

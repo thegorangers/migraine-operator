@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"sort"
 	"time"
@@ -283,8 +284,6 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 
 	// Fail closed when a same-name Job carries a different UID: a third party
 	// deleted and recreated the Job, so its outcome belongs to someone else.
-	// Keep Running (not Failed/Pending, which would auto-recover or adopt by
-	// name) and leave Attempt and last-success untouched.
 	if attempt.JobUID != "" && job.UID != attempt.JobUID {
 		msg := fmt.Sprintf(
 			"Migration Job %s was replaced (expected UID %s, found %s); refusing to adopt or record its outcome",
@@ -292,34 +291,35 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 		)
 		log.Error(nil, "Migration Job UID mismatch, refusing to adopt",
 			"job", job.Name, "expectedUID", attempt.JobUID, "actualUID", job.UID)
-		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
-		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
-			setCondition(s, metav1.Condition{
-				Type:               migrainev1alpha1.ConditionReady,
-				Status:             metav1.ConditionFalse,
-				Reason:             migrainev1alpha1.ReasonMigrationJobReplaced,
-				Message:            msg,
-				ObservedGeneration: release.Generation,
-			})
-		}); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		return ctrl.Result{}, fmt.Errorf("migration Job %s UID mismatch: expected %s, got %s",
-			job.Name, attempt.JobUID, job.UID)
+		return r.refuseRunningJob(ctx, release, msg)
 	}
 
 	// A legacy Running Job that reached a terminal state has unknown inputs.
-	// Do not attribute its outcome to current desired or last-success; queue
-	// the current desired state so the next reconcile runs it from scratch
-	// with a recorded Attempt (Migraine apply is the idempotency boundary).
+	// Do not attribute its outcome to current desired or last-success. When
+	// desired is unchanged the deterministic Job name collides with this old
+	// Job, so delete it before the next reconcile retries desired — and only
+	// after proving both release ownership and UID so an active or foreign
+	// Job is never deleted. If either cannot be proven, fail closed.
 	if legacyAttempt && (isJobComplete(&job) || isJobFailed(&job)) {
+		if attempt.JobUID == "" || job.UID != attempt.JobUID || !jobOwnedByRelease(&job, release) {
+			msg := fmt.Sprintf(
+				"Legacy migration Job %s finished with unknown inputs, but ownership or UID cannot be proven (expected UID %s, found %s); refusing to delete or adopt it",
+				job.Name, attempt.JobUID, job.UID,
+			)
+			log.Error(nil, "Legacy migration Job ownership or UID unproven, refusing to delete",
+				"job", job.Name, "expectedUID", attempt.JobUID, "actualUID", job.UID)
+			return r.refuseRunningJob(ctx, release, msg)
+		}
+
 		result := resultSucceeded
 		if isJobFailed(&job) {
 			result = resultFailed
 		}
-		log.Info("Legacy migration Job finished with unknown inputs, queueing desired state",
+		log.Info("Deleting verified terminal legacy Job before re-running current desired",
 			"job", job.Name)
+		if err := r.Delete(ctx, &job, client.Preconditions{UID: &job.UID}); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("delete terminal legacy Job %s: %w", job.Name, err)
+		}
 		recordMigrationFinished(release.Namespace, release.Name, result, &job)
 		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhasePending)
 
@@ -434,6 +434,29 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	return ctrl.Result{RequeueAfter: requeueInterval}, nil
 }
 
+// refuseRunningJob fails closed while a recorded Running Job cannot be safely
+// observed or replaced. Keeping PhaseRunning (rather than Failed or Pending)
+// prevents the next reconcile from auto-recovering or adopting by name.
+func (r *MigraineReleaseReconciler) refuseRunningJob(
+	ctx context.Context,
+	release *migrainev1alpha1.MigraineRelease,
+	msg string,
+) (ctrl.Result, error) {
+	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
+	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		setCondition(s, metav1.Condition{
+			Type:               migrainev1alpha1.ConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             migrainev1alpha1.ReasonMigrationJobReplaced,
+			Message:            msg,
+			ObservedGeneration: release.Generation,
+		})
+	}); err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, errors.New(msg)
+}
+
 // classifyRunningJob inspects pods backing the migration Job to
 // distinguish more-specific failure modes than the generic
 // "MigrationRunning". Falls back to MigrationRunning when no
@@ -526,6 +549,13 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 			log.Info("Migration Job already exists, adopting", "job", jobName, "tag", tag)
 			if err := r.Get(ctx, types.NamespacedName{Name: jobName, Namespace: release.Namespace}, job); err != nil {
 				return ctrl.Result{}, fmt.Errorf("adopt existing job: %w", err)
+			}
+			if !job.DeletionTimestamp.IsZero() {
+				// A terminal Job deleted before retrying desired can still be
+				// terminating; never adopt a terminating Job as the new run.
+				log.Info("Migration Job is still terminating, waiting to create fresh Job",
+					"job", jobName)
+				return ctrl.Result{RequeueAfter: requeueInterval}, nil
 			}
 		} else {
 			return ctrl.Result{}, err
