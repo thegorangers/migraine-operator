@@ -30,6 +30,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/equality"
 
 	"github.com/thegorangers/migraine-operator/test/utils"
 )
@@ -352,6 +353,7 @@ spec:
 		Expect(failedBefore.JobName).NotTo(BeEmpty())
 		Expect(failedBefore.JobUID).NotTo(BeEmpty())
 		Expect(failedBefore.JobOwnerGV).To(Equal("migraine.gorangers.dev/v1alpha1"))
+		Expect(failedBefore.Status["conditions"]).NotTo(BeEmpty(), "failed legacy resource must carry conditions")
 
 		Expect(alphaBefore.UID).NotTo(BeEmpty())
 		Expect(alphaBefore.Finalizers).To(ContainElement(migrationFinalizer))
@@ -428,6 +430,16 @@ spec:
 				g.Expect(after.Status["currentTag"]).To(Equal("v0.0.1"))
 				g.Expect(after.JobName).To(Equal(failedBefore.JobName), "legacy jobName lost via %s", apiVersion)
 				g.Expect(after.JobUID).To(Equal(failedBefore.JobUID), "legacy observedJobUID lost via %s", apiVersion)
+				// Compare the full pre-retry status and Conditions before any Job
+				// deletion/retry can mask a conversion loss. The conversion webhook
+				// deep-copies metav1.Condition verbatim, so no fields (including
+				// lastTransitionTime and observedGeneration) are ignored.
+				g.Expect(equality.Semantic.DeepEqual(failedBefore.Status["conditions"], after.Status["conditions"])).To(
+					BeTrue(), "failed conditions lost or mutated via %s: before=%v after=%v",
+					apiVersion, failedBefore.Status["conditions"], after.Status["conditions"])
+				g.Expect(equality.Semantic.DeepEqual(failedBefore.Status, after.Status)).To(
+					BeTrue(), "failed status lost or mutated via %s", apiVersion)
+				assertReadyCondition(g, after.Status["conditions"], "MigrationFailed")
 			}, 90*time.Second, 2*time.Second).Should(Succeed(), "failed cross-version read via %s", apiVersion)
 		}
 
@@ -498,6 +510,24 @@ func waitManagerReady(image string) {
 			"-l", "control-plane=controller-manager", "--tail=60"))
 		return "describe:\n" + desc + "\nlogs:\n" + logs
 	}())
+}
+
+func assertReadyCondition(g Gomega, rawConditions any, wantReason string) {
+	list, ok := rawConditions.([]any)
+	g.Expect(ok).To(BeTrue(), "conditions must be a list")
+	for _, item := range list {
+		cond, ok := item.(map[string]any)
+		if !ok || cond["type"] != "Ready" {
+			continue
+		}
+		g.Expect(cond["status"]).To(Equal("False"))
+		g.Expect(cond["reason"]).To(Equal(wantReason))
+		g.Expect(cond["message"]).NotTo(BeEmpty())
+		g.Expect(cond["observedGeneration"]).To(BeEquivalentTo(1))
+		g.Expect(cond["lastTransitionTime"]).NotTo(BeEmpty())
+		return
+	}
+	g.Expect(false).To(BeTrue(), "expected a Ready condition")
 }
 
 func captureRelease(g Gomega, name, apiVersion string) releaseSnapshot {
