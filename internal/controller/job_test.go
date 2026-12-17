@@ -312,6 +312,15 @@ func TestJobSecurity_NoPermissiveChmod(t *testing.T) {
 		}
 	}
 	assert.NotContains(t, HistoryExtractScript("/raw", "/dest"), "chmod -R 755")
+
+	// Kubelet owns the EmptyDir mount point as root:<fsGroup>; a non-root
+	// init container can write inside via fsGroup but cannot chmod the mount
+	// root itself (EPERM). Normalize only the extracted entries inside it.
+	untarCmd := job.Spec.Template.Spec.InitContainers[0].Command[2]
+	assert.Contains(t, untarCmd, "find /work/migrations -mindepth 1 -exec chmod u=rwX,go=rX {} +")
+	assert.NotContains(t, untarCmd, "chmod -R")
+	assert.Contains(t, HistoryExtractScript("/raw", "/dest"),
+		"find /dest -mindepth 1 -exec chmod u=rwX,go=rX {} +")
 }
 
 func TestJobSecurity_DSNOnlyFromSecretRef(t *testing.T) {

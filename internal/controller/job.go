@@ -203,6 +203,14 @@ func migrationContainerSecurityContext() *corev1.SecurityContext {
 	}
 }
 
+// normalizeCataloguePermissions makes extracted entries readable by group and
+// other without chmodding the EmptyDir mount point itself. Kubelet owns that
+// directory as root:<fsGroup>, so a non-root init container has write access
+// through the group but chmod on the mount root fails with EPERM.
+func normalizeCataloguePermissions(dir string) string {
+	return "find " + dir + " -mindepth 1 -exec chmod u=rwX,go=rX {} +"
+}
+
 // HistoryConfigMapName is the archive holding the catalogue that produced the
 // currently applied schema, keyed by its content hash.
 //
@@ -309,7 +317,7 @@ func buildMigrationJob(
 			// Minimal read permissions (u=rwX,go=rX) let the non-root migraine
 			// container read the catalogue without leaving world-writable files.
 			Command: []string{"sh", "-c", "base64 -d /raw/" + migrationsTarKey + " | tar -xf - -C " + migrationsMountPath +
-				" && chmod -R u=rwX,go=rX " + migrationsMountPath},
+				" && " + normalizeCataloguePermissions(migrationsMountPath)},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
@@ -505,6 +513,6 @@ func HistoryExtractScript(rawDir, destDir string) string {
 
 	return "if [ -f " + archive + " ]; then " +
 		"base64 -d " + archive + " | tar -xf - -C " + destDir +
-		" && chmod -R u=rwX,go=rX " + destDir + "; " +
+		" && " + normalizeCataloguePermissions(destDir) + "; " +
 		"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"
 }

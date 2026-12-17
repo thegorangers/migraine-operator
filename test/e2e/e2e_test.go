@@ -272,13 +272,19 @@ spec:
 				return applyErr
 			}, 1*time.Minute, 3*time.Second).Should(Succeed(), "Failed to create MigraineReleases")
 
+			// Best-effort fallback so finalizers are cleared while the
+			// controller is still running even if an assertion below fails.
+			defer func() {
+				_, _ = utils.Run(exec.Command("kubectl", "delete", "migrainerelease",
+					"e2e-image", "e2e-configmap", "-n", namespace, "--wait=true", "--timeout=60s"))
+			}()
+
 			for _, tc := range []struct {
-				release   string
-				initName  string
-				wantMount string
+				release  string
+				initName string
 			}{
-				{release: "e2e-image", initName: "copy-migrations", wantMount: `cp -r /migrations/. /work/migrations`},
-				{release: "e2e-configmap", initName: "untar-migrations", wantMount: "tar -xf - -C /work/migrations"},
+				{release: "e2e-image", initName: "copy-migrations"},
+				{release: "e2e-configmap", initName: "untar-migrations"},
 			} {
 				By(fmt.Sprintf("verifying restricted-PSA admission and catalogue extraction for %s", tc.release))
 				Eventually(func(g Gomega) {
@@ -292,10 +298,17 @@ spec:
 							"{.spec.securityContext.fsGroup}")
 					g.Expect(specJSON).To(Equal("false|RuntimeDefault|true|1000|2000"))
 
-					initScript := jsonpath(g, "pod", podName,
-						`{.spec.initContainers[?(@.name=="`+tc.initName+`")].command}`)
-					g.Expect(initScript).To(ContainSubstring(tc.wantMount))
-					g.Expect(initScript).NotTo(ContainSubstring("777"))
+					initName := jsonpath(g, "pod", podName, "{.spec.initContainers[0].name}")
+					g.Expect(initName).To(Equal(tc.initName))
+					initScript := jsonpath(g, "pod", podName, "{.spec.initContainers[0].command[2]}")
+					if tc.initName == "copy-migrations" {
+						g.Expect(initScript).To(Equal("/migrations/."))
+					} else {
+						g.Expect(initScript).To(ContainSubstring("tar -xf - -C /work/migrations"))
+						g.Expect(initScript).To(ContainSubstring(
+							"find /work/migrations -mindepth 1 -exec chmod u=rwX,go=rX {} +"))
+						g.Expect(initScript).NotTo(ContainSubstring("777"))
+					}
 
 					// No pod was rejected or stuck on security configuration:
 					// both the init container and the verifier main container
@@ -327,6 +340,13 @@ spec:
 				Expect(statusErr).NotTo(HaveOccurred())
 				Expect(statusOut).NotTo(ContainSubstring(dsnSentinelPass))
 			}
+
+			// Remove the releases while the controller is still running so it
+			// clears their finalizers; otherwise AfterAll's undeploy blocks
+			// waiting for the namespace to terminate.
+			_, err = utils.Run(exec.Command("kubectl", "delete", "migrainerelease",
+				"e2e-image", "e2e-configmap", "-n", namespace, "--wait=true", "--timeout=60s"))
+			Expect(err).NotTo(HaveOccurred())
 		})
 	})
 })
