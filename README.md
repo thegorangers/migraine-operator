@@ -149,9 +149,9 @@ the active reconciler at any time (via a `coordination.k8s.io/v1` Lease named
   servers. (Regression test: `internal/controller/webhook_ha_test.go`.)
 - **cert-controller IS leader-gated** — only the leader rotates the webhook
   serving cert in the Secret. Every replica (leader and non-leader) runs
-  `webhookcert.Syncer`, which copies that Secret into the writable `emptyDir`
-  cert directory every 5s; `certwatcher` reloads the atomically replaced files
-  via `fsnotify` without a pod restart.
+  `webhookcert.Syncer` every 5s: it transactionally updates the `emptyDir`
+  cert files and atomically swaps the keypair served by the webhook server's
+  `GetCertificate`, without a pod restart.
 
 ### Troubleshooting
 
@@ -166,11 +166,10 @@ kubectl -n migraine-operator-system delete lease migraine-operator.gorangers.dev
 Wait 30s before manually deleting; controller-runtime usually recovers on its own.
 
 **Webhook 503 on non-leader after cert rotation.** Rare but possible:
-`webhookcert.Syncer` polls the Secret every 5s and `certwatcher` reloads via
-`fsnotify` (with a 10s poll fallback), so a non-leader can serve the previous
-cert briefly after rotation. If admission against one specific replica keeps
-failing, check that the pod can read the webhook cert Secret, or delete that
-pod to force a clean bootstrap:
+`webhookcert.Syncer` polls the Secret every 5s, so a non-leader can serve the
+previous cert briefly after rotation. If admission against one specific
+replica keeps failing, check that the pod can read the webhook cert Secret,
+or delete that pod to force a clean bootstrap:
 
 ```bash
 kubectl -n migraine-operator-system delete pod <pod-name>

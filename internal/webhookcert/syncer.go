@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -35,10 +36,10 @@ import (
 const DefaultSyncInterval = 5 * time.Second
 
 // Syncer copies the current webhook serving certificate from a single named
-// Secret into CertDir on every manager replica. Only the leader rotates the
-// Secret (via cert-controller's rotator); every replica, including
-// non-leaders, runs Syncer so controller-runtime's certwatcher can reload the
-// serving cert from disk via fsnotify without a pod restart.
+// Secret into CertDir on every manager replica and publishes it into Store.
+// Only the leader rotates the Secret (via cert-controller's rotator); every
+// replica, including non-leaders, runs Syncer so the webhook server's
+// GetCertificate swaps to the rotated keypair without a pod restart.
 //
 // Syncer reads through a direct client rather than the manager cache: in
 // namespaced mode the operator namespace is not necessarily in the watched
@@ -50,8 +51,14 @@ type Syncer struct {
 	SecretKey types.NamespacedName
 	DNSName   string
 	CertDir   string
+	// Store, when non-nil, receives the validated keypair after the CertDir
+	// update commits so TLS handshakes switch to the new generation atomically.
+	Store *Store
 	// Interval is the poll period. Values <= 0 use DefaultSyncInterval.
 	Interval time.Duration
+
+	mu         sync.Mutex
+	writeFiles func(dir string, cert, key, ca []byte) error
 }
 
 // NeedLeaderElection returns false so Syncer runs on both leaders and
@@ -94,6 +101,9 @@ func (s *Syncer) Start(ctx context.Context) error {
 // s.DNSName, atomically replaces tls.crt, tls.key, and ca.crt in s.CertDir.
 // Unchanged chains are left untouched to avoid spurious fsnotify reloads.
 func (s *Syncer) SyncOnce(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	var sec corev1.Secret
 	if err := s.Client.Get(ctx, s.SecretKey, &sec); err != nil {
 		return fmt.Errorf("get webhook cert Secret: %w", err)
@@ -102,10 +112,21 @@ func (s *Syncer) SyncOnce(ctx context.Context) error {
 	if !ok {
 		return fmt.Errorf("secret %s does not hold a valid webhook cert for %q", s.SecretKey, s.DNSName)
 	}
-	if filesMatch(s.CertDir, certPEM, keyPEM, caPEM) {
-		return nil
+	if !filesMatch(s.CertDir, certPEM, keyPEM, caPEM) {
+		write := s.writeFiles
+		if write == nil {
+			write = WriteCertFiles
+		}
+		if err := write(s.CertDir, certPEM, keyPEM, caPEM); err != nil {
+			return err
+		}
 	}
-	return WriteCertFiles(s.CertDir, certPEM, keyPEM, caPEM)
+	if s.Store != nil {
+		if err := s.Store.Set(certPEM, keyPEM); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func filesMatch(dir string, cert, key, ca []byte) bool {

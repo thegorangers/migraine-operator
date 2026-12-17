@@ -34,6 +34,7 @@ import (
 	"net"
 	"net/http"
 	"os/exec"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -101,6 +102,12 @@ func registerWebhookHARotationIt() {
 		Expect(initialCA).NotTo(BeEmpty())
 		Expect(initialCert).NotTo(BeEmpty())
 
+		By("recording pod UIDs and container restart counts before rotation")
+		beforeRotation := map[string]podLifecycle{
+			leaderPod:    getPodLifecycle(leaderPod),
+			nonLeaderPod: getPodLifecycle(nonLeaderPod),
+		}
+
 		By("injecting a near-expiry serving cert to trigger rotation on the leader")
 		shortCert, shortKey := signE2EShortServingCert(GinkgoT(), initialCA, caKey)
 		patch := fmt.Sprintf(`[{"op":"replace","path":"/data/tls.crt","value":%q},`+
@@ -132,6 +139,8 @@ func registerWebhookHARotationIt() {
 			waitForRotatedTLS(port, rotatedCA, rotatedSerial, pfOut)
 			assertConversionAndAdmission(port, rotatedCA)
 		}
+		assertPodLifecycleUnchanged(leaderPod, beforeRotation[leaderPod])
+		assertPodLifecycleUnchanged(nonLeaderPod, beforeRotation[nonLeaderPod])
 
 		By("deleting the leader pod and verifying the surviving non-leader keeps serving")
 		survivingPort := freeLocalPort()
@@ -145,15 +154,78 @@ func registerWebhookHARotationIt() {
 		// a replacement leader pod starts and acquires the lease.
 		waitForRotatedTLS(survivingPort, rotatedCA, rotatedSerial, survivingOut)
 		assertConversionAndAdmission(survivingPort, rotatedCA)
+		assertPodLifecycleUnchanged(nonLeaderPod, beforeRotation[nonLeaderPod])
 
+		By("verifying replacement pod readiness and new leader Lease acquisition")
 		Eventually(func(g Gomega) {
 			out, listErr := utils.Run(exec.Command("kubectl", "get", "pods", "-n", namespace,
 				"-l", "control-plane=controller-manager",
 				"-o", `jsonpath={range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\n"}{end}`))
 			g.Expect(listErr).NotTo(HaveOccurred())
-			g.Expect(utils.GetNonEmptyLines(out)).To(HaveLen(2), "replacement leader pod did not recover")
+			currentPods := utils.GetNonEmptyLines(out)
+			g.Expect(currentPods).To(HaveLen(2), "expected 2 running pods after leader deletion")
+			for _, pod := range currentPods {
+				ready, readyErr := utils.Run(exec.Command("kubectl", "get", "pod", pod, "-n", namespace,
+					"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`))
+				g.Expect(readyErr).NotTo(HaveOccurred())
+				g.Expect(ready).To(Equal("True"), "pod %s is Running but not Ready", pod)
+			}
+
+			holder, leaseErr := utils.Run(exec.Command("kubectl", "--as="+operatorSA,
+				"get", "lease", "migraine-operator.gorangers.dev", "-n", namespace,
+				"-o", "jsonpath={.spec.holderIdentity}"))
+			g.Expect(leaseErr).NotTo(HaveOccurred())
+			g.Expect(holder).NotTo(BeEmpty(), "leader Lease has no holderIdentity")
+			g.Expect(holder).NotTo(HavePrefix(leaderPod+"_"), "deleted leader pod still holds the Lease")
+			var holderPod string
+			for _, pod := range currentPods {
+				if strings.HasPrefix(holder, pod+"_") {
+					holderPod = pod
+				}
+			}
+			g.Expect(holderPod).NotTo(BeEmpty(), "Lease holder %q does not belong to a live pod", holder)
+			logs, logsErr := utils.Run(exec.Command("kubectl", "logs", holderPod, "-n", namespace))
+			g.Expect(logsErr).NotTo(HaveOccurred())
+			g.Expect(logs).To(ContainSubstring("starting cert rotator controller"),
+				"new leader %s has not started the cert rotator", holderPod)
 		}).Should(Succeed())
 	})
+}
+
+type podLifecycle struct {
+	uid      string
+	restarts map[string]int
+}
+
+func getPodLifecycle(pod string) podLifecycle {
+	out, err := utils.Run(exec.Command("kubectl", "--as="+operatorSA,
+		"get", "pod", pod, "-n", namespace, "-o", "json"))
+	Expect(err).NotTo(HaveOccurred())
+	var p struct {
+		Metadata struct {
+			UID string `json:"uid"`
+		} `json:"metadata"`
+		Status struct {
+			ContainerStatuses []struct {
+				Name         string `json:"name"`
+				RestartCount int    `json:"restartCount"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
+	}
+	Expect(json.Unmarshal([]byte(out), &p)).To(Succeed())
+	Expect(p.Metadata.UID).NotTo(BeEmpty())
+	Expect(p.Status.ContainerStatuses).NotTo(BeEmpty())
+	state := podLifecycle{uid: p.Metadata.UID, restarts: map[string]int{}}
+	for _, cs := range p.Status.ContainerStatuses {
+		state.restarts[cs.Name] = cs.RestartCount
+	}
+	return state
+}
+
+func assertPodLifecycleUnchanged(pod string, want podLifecycle) {
+	got := getPodLifecycle(pod)
+	Expect(got.uid).To(Equal(want.uid), "pod %s was recreated during rotation", pod)
+	Expect(got.restarts).To(Equal(want.restarts), "pod %s restarted a container during rotation", pod)
 }
 
 func freeLocalPort() int {

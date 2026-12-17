@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
@@ -103,10 +105,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	// certStore serves webhook TLS from an atomic certificate+key snapshot.
+	// Syncer publishes each rotated pair after the CertDir commit, so TLS
+	// handshakes never observe a half-updated pair from sequential file renames.
+	certStore := &webhookcert.Store{}
 	mgrOpts := managerOptions(watchNamespaces)
 	mgrOpts.Metrics.BindAddress = metricsAddr
 	mgrOpts.HealthProbeBindAddress = probeAddr
 	mgrOpts.LeaderElection = enableLeaderElection
+	mgrOpts.WebhookServer = webhook.NewServer(webhook.Options{
+		TLSOpts: []func(*tls.Config){certStore.ConfigureTLS},
+	})
 
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
 	if err != nil {
@@ -145,6 +154,10 @@ func main() {
 		setupLog.Error(err, "Failed to provision webhook serving cert")
 		os.Exit(1)
 	}
+	if err := certStore.LoadFromDir(webhookCertDir); err != nil {
+		setupLog.Error(err, "Failed to load webhook serving cert")
+		os.Exit(1)
+	}
 	// Webhook server is NOT gated on leader election: controller-runtime's
 	// webhook.Server implements manager.Runnable WITHOUT NeedLeaderElection()=true,
 	// so it starts on every replica. This is critical for HA — kube-apiserver's
@@ -154,10 +167,10 @@ func main() {
 	//
 	// cert-controller's rotator IS leader-gated (RequireLeaderElection: true
 	// below) — only the leader rotates the cert stored in the Secret. Every
-	// replica (leader and non-leader) runs webhookcert.Syncer, which copies
-	// that Secret into the writable emptyDir CertDir via atomic file renames;
-	// webhook.Server's certwatcher reloads the new keypair via fsnotify
-	// without a pod restart.
+	// replica (leader and non-leader) runs webhookcert.Syncer, which stages all
+	// three PEMs into the writable emptyDir CertDir (rolling back on partial
+	// failure) and atomically publishes the new keypair into certStore, which
+	// the webhook server's GetCertificate serves without a pod restart.
 	//
 	// Regression test: internal/controller/webhook_ha_test.go.
 	if err := rotator.AddRotator(mgr, &rotator.CertRotator{
@@ -193,6 +206,7 @@ func main() {
 		},
 		DNSName: fmt.Sprintf("%s.%s.svc", serviceName, ns),
 		CertDir: webhookCertDir,
+		Store:   certStore,
 	}); err != nil {
 		setupLog.Error(err, "Failed to set up webhook cert syncer")
 		os.Exit(1)

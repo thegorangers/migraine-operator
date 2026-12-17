@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -86,33 +87,110 @@ func GenerateChain(dnsName string, extraDNS []string) (caPEM, caKeyPEM, certPEM,
 	return caPEM, caKeyPEM, certPEM, keyPEM, nil
 }
 
-// WriteCertFiles writes cert/key/ca PEMs to certDir as tls.crt, tls.key, ca.crt.
-// Each file is staged in a temporary file inside certDir and atomically
-// renamed into place so concurrent readers (controller-runtime's certwatcher)
-// never observe partially written PEM data.
+// WriteCertFiles transactionally writes cert/key/ca PEMs to certDir as
+// tls.crt, tls.key, ca.crt. Every file is staged and fsynced in certDir before
+// any destination is replaced; if a rename fails partway through, the files
+// already replaced are rolled back to their previous contents.
 func WriteCertFiles(certDir string, cert, key, ca []byte) error {
+	return writeCertFiles(certDir, cert, key, ca, nil)
+}
+
+// writeCertFiles implements WriteCertFiles. afterCommit, when non-nil, runs
+// immediately after each destination rename (0-based index) so tests can
+// inject a failure after the first destination change.
+func writeCertFiles(certDir string, cert, key, ca []byte, afterCommit func(commitIdx int) error) error {
 	if err := os.MkdirAll(certDir, 0o755); err != nil {
 		return err
 	}
-	for _, f := range []struct {
+	targets := []struct {
 		name string
 		data []byte
 	}{
-		{CertFileName, cert},
-		{KeyFileName, key},
 		{CAFileName, ca},
-	} {
-		if err := writeFileAtomic(certDir, f.name, f.data); err != nil {
-			return fmt.Errorf("write %s: %w", f.name, err)
+		{KeyFileName, key},
+		{CertFileName, cert},
+	}
+
+	// Stage and fsync all three files before touching any destination.
+	staged := make([]stagedFile, 0, len(targets))
+	cleanup := func() {
+		for _, sf := range staged {
+			_ = os.Remove(sf.tmp)
+		}
+	}
+	for _, target := range targets {
+		tmpName, err := stageFile(certDir, target.name, target.data)
+		if err != nil {
+			cleanup()
+			return fmt.Errorf("stage %s: %w", target.name, err)
+		}
+		staged = append(staged, stagedFile{name: target.name, tmp: tmpName})
+	}
+	defer cleanup()
+
+	// Snapshot the previous complete set so a partial commit can be undone.
+	previous := make(map[string][]byte, len(targets))
+	existed := make(map[string]bool, len(targets))
+	for _, target := range targets {
+		dst := filepath.Join(certDir, target.name)
+		data, err := os.ReadFile(dst)
+		switch {
+		case err == nil:
+			previous[target.name] = data
+			existed[target.name] = true
+		case os.IsNotExist(err):
+			existed[target.name] = false
+		default:
+			return fmt.Errorf("read previous %s: %w", target.name, err)
+		}
+	}
+
+	for i, sf := range staged {
+		if err := os.Rename(sf.tmp, filepath.Join(certDir, sf.name)); err != nil {
+			return fmt.Errorf("replace %s (rolled back): %w", sf.name, rollbackFiles(certDir, staged[:i], previous, existed))
+		}
+		if afterCommit != nil {
+			if err := afterCommit(i); err != nil {
+				return fmt.Errorf("commit certificate set at %s (rolled back): %w",
+					sf.name, errors.Join(err, rollbackFiles(certDir, staged[:i+1], previous, existed)))
+			}
 		}
 	}
 	return nil
 }
 
-func writeFileAtomic(dir, name string, data []byte) (err error) {
+type stagedFile struct {
+	name string
+	tmp  string
+}
+
+func rollbackFiles(certDir string, committed []stagedFile, previous map[string][]byte, existed map[string]bool) error {
+	var rollbackErr error
+	for _, sf := range committed {
+		name := sf.name
+		if !existed[name] {
+			if err := os.Remove(filepath.Join(certDir, name)); err != nil && !os.IsNotExist(err) {
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("remove new %s: %w", name, err))
+			}
+			continue
+		}
+		tmpName, err := stageFile(certDir, name, previous[name])
+		if err != nil {
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restage previous %s: %w", name, err))
+			continue
+		}
+		if err := os.Rename(tmpName, filepath.Join(certDir, name)); err != nil {
+			_ = os.Remove(tmpName)
+			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore previous %s: %w", name, err))
+		}
+	}
+	return rollbackErr
+}
+
+func stageFile(dir, name string, data []byte) (_ string, err error) {
 	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
-		return err
+		return "", err
 	}
 	tmpName := tmp.Name()
 	defer func() {
@@ -122,18 +200,18 @@ func writeFileAtomic(dir, name string, data []byte) (err error) {
 		}
 	}()
 	if err = tmp.Chmod(0o600); err != nil {
-		return err
+		return "", err
 	}
 	if _, err = tmp.Write(data); err != nil {
-		return err
+		return "", err
 	}
 	if err = tmp.Sync(); err != nil {
-		return err
+		return "", err
 	}
 	if err = tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmpName, filepath.Join(dir, name))
+	return tmpName, nil
 }
 
 // ReadValidCertFromSecret returns the serving cert, key, and CA PEMs from sec

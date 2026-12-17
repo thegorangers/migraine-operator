@@ -20,11 +20,18 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"io"
+	stdlog "log"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,7 +79,7 @@ func TestSyncerRotationUpdatesCertFiles(t *testing.T) {
 	assertCertFiles(t, certDir, cert1, key1, caPEM)
 
 	// Rotate the serving certificate (same CA, fresh key + serial).
-	cert2, key2 := signServingCert(t, caPEM, caKey, testDNSName)
+	cert2, key2 := signServingCert(t, caPEM, caKey)
 	sec.Data["tls.crt"] = cert2
 	sec.Data["tls.key"] = key2
 	require.NoError(t, cl.Update(context.Background(), sec))
@@ -201,7 +208,7 @@ func TestSyncerRunsOnEveryReplicaWithoutLeaderElection(t *testing.T) {
 		return readErr == nil && string(got) == string(cert1)
 	}, 2*time.Second, 10*time.Millisecond)
 
-	cert2, key2 := signServingCert(t, caPEM, caKey, testDNSName)
+	cert2, key2 := signServingCert(t, caPEM, caKey)
 	sec.Data["tls.crt"] = cert2
 	sec.Data["tls.key"] = key2
 	require.NoError(t, cl.Update(context.Background(), sec))
@@ -223,6 +230,192 @@ func TestSyncerRunsOnEveryReplicaWithoutLeaderElection(t *testing.T) {
 func TestSyncerRejectsMissingConfiguration(t *testing.T) {
 	s := &Syncer{}
 	require.Error(t, s.Start(context.Background()))
+}
+
+func TestWriteCertFilesRollsBackOnMidCommitFailure(t *testing.T) {
+	caPEM, caKey, cert1, key1, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+	_, _, cert2, key2, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+	_ = caKey
+
+	for _, tc := range []struct {
+		name         string
+		failAfterIdx int
+	}{
+		{"after first destination rename", 0},
+		{"after second destination rename", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, WriteCertFiles(dir, cert1, key1, caPEM))
+			injected := errors.New("injected failure during rotation commit")
+
+			err := writeCertFiles(dir, cert2, key2, caPEM, func(commitIdx int) error {
+				if commitIdx == tc.failAfterIdx {
+					return injected
+				}
+				return nil
+			})
+			require.ErrorIs(t, err, injected)
+			assertCertFiles(t, dir, cert1, key1, caPEM)
+
+			entries, readErr := os.ReadDir(dir)
+			require.NoError(t, readErr)
+			assert.Len(t, entries, 3, "staged temp files must be cleaned up after rollback")
+		})
+	}
+}
+
+func TestSyncerFailedRotationPreservesStoreAndDisk(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	caPEM, caKey, cert1, key1, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+	cert2, key2 := signServingCert(t, caPEM, caKey)
+
+	sec := &corev1.Secret{}
+	sec.Namespace = secretKey.Namespace
+	sec.Name = secretKey.Name
+	sec.Data = map[string][]byte{
+		"ca.crt": caPEM, "ca.key": caKey, "tls.crt": cert1, "tls.key": key1,
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sec).Build()
+	dir := t.TempDir()
+	require.NoError(t, WriteCertFiles(dir, cert1, key1, caPEM))
+	store := &Store{}
+	require.NoError(t, store.LoadFromDir(dir))
+
+	injected := errors.New("rename failed after first file")
+	s := &Syncer{
+		Client: cl, SecretKey: secretKey, DNSName: testDNSName, CertDir: dir, Store: store,
+		writeFiles: func(certDir string, c, k, ca []byte) error {
+			return writeCertFiles(certDir, c, k, ca, func(idx int) error {
+				if idx == 0 {
+					return injected
+				}
+				return nil
+			})
+		},
+	}
+	sec.Data["tls.crt"], sec.Data["tls.key"] = cert2, key2
+	require.NoError(t, cl.Update(context.Background(), sec))
+
+	require.ErrorIs(t, s.SyncOnce(context.Background()), injected)
+	assertCertFiles(t, dir, cert1, key1, caPEM)
+	assertStoreCert(t, store, cert1)
+}
+
+func TestStoreConcurrentTLSHandshakesDuringRotation(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(scheme))
+	caPEM, caKey, cert1, key1, err := GenerateChain(testDNSName, nil)
+	require.NoError(t, err)
+
+	// Pre-generate rotation chains so the writer loop stays ahead of readers.
+	type chain struct{ cert, key []byte }
+	chains := make([]chain, 12)
+	for i := range chains {
+		c, k := signServingCert(t, caPEM, caKey)
+		chains[i] = chain{cert: c, key: k}
+	}
+
+	sec := &corev1.Secret{}
+	sec.Namespace = secretKey.Namespace
+	sec.Name = secretKey.Name
+	sec.Data = map[string][]byte{
+		"ca.crt": caPEM, "ca.key": caKey, "tls.crt": cert1, "tls.key": key1,
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sec).Build()
+	dir := t.TempDir()
+	require.NoError(t, WriteCertFiles(dir, cert1, key1, caPEM))
+
+	store := &Store{}
+	require.NoError(t, store.LoadFromDir(dir))
+	s := &Syncer{
+		Client: cl, SecretKey: secretKey, DNSName: testDNSName, CertDir: dir, Store: store,
+	}
+
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS13}
+	store.ConfigureTLS(tlsCfg)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	srv.Config.ErrorLog = stdlog.New(io.Discard, "", 0)
+	srv.TLS = tlsCfg
+	srv.StartTLS()
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(caPEM))
+	hc := srv.Client()
+	hc.Transport = &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs:    pool,
+		ServerName: testDNSName,
+		MinVersion: tls.VersionTLS13,
+	}}
+
+	const readers = 6
+	stop := make(chan struct{})
+	var stopOnce sync.Once
+	stopReaders := func() { stopOnce.Do(func() { close(stop) }) }
+	errCh := make(chan error, readers)
+	var wg sync.WaitGroup
+	for range readers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				resp, err := hc.Get(srv.URL)
+				if err != nil {
+					errCh <- err
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNoContent {
+					errCh <- errors.New("unexpected status")
+					return
+				}
+			}
+		})
+	}
+	defer func() { stopReaders(); wg.Wait() }()
+
+	for i := range 25 {
+		next := chains[i%len(chains)]
+		sec.Data["tls.crt"], sec.Data["tls.key"] = next.cert, next.key
+		require.NoError(t, cl.Update(context.Background(), sec))
+		require.NoError(t, s.SyncOnce(context.Background()))
+	}
+	stopReaders()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err, "TLS handshake observed a mismatched cert/key during rotation")
+	}
+	assertStoreCert(t, store, chains[24%len(chains)].cert)
+}
+
+func assertStoreCert(t *testing.T, store *Store, wantCertPEM []byte) {
+	t.Helper()
+	pair, err := store.GetCertificate(nil)
+	require.NoError(t, err)
+	wantDER := mustParseCert(t, wantCertPEM).Raw
+	require.Len(t, pair.Certificate, 1)
+	assert.True(t, string(pair.Certificate[0]) == string(wantDER), "store served an unexpected certificate")
+}
+
+func mustParseCert(t *testing.T, pemBytes []byte) *x509.Certificate {
+	t.Helper()
+	block, _ := pem.Decode(pemBytes)
+	require.NotNil(t, block)
+	crt, err := x509.ParseCertificate(block.Bytes)
+	require.NoError(t, err)
+	return crt
 }
 
 type errReader struct {
@@ -250,7 +443,7 @@ func assertCertFiles(t *testing.T, dir string, cert, key, ca []byte) {
 	}
 }
 
-func signServingCert(t *testing.T, caPEM, caKeyPEM []byte, dnsName string) (certPEM, keyPEM []byte) {
+func signServingCert(t *testing.T, caPEM, caKeyPEM []byte) (certPEM, keyPEM []byte) {
 	t.Helper()
 	caBlock, _ := pem.Decode(caPEM)
 	require.NotNil(t, caBlock)
@@ -266,7 +459,7 @@ func signServingCert(t *testing.T, caPEM, caKeyPEM []byte, dnsName string) (cert
 	now := time.Now()
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(now.UnixNano()),
-		DNSNames:     []string{dnsName},
+		DNSNames:     []string{testDNSName},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.AddDate(1, 0, 0),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,

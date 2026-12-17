@@ -240,6 +240,8 @@ func mkRotatingWebhookMgr(
 	leader *atomic.Bool,
 ) manager.Manager {
 	t.Helper()
+	certStore := &webhookcert.Store{}
+	require.NoError(t, certStore.LoadFromDir(certDir))
 	mgr, err := ctrl.NewManager(cfg, manager.Options{
 		Metrics:                 metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress:  "0",
@@ -249,6 +251,7 @@ func mkRotatingWebhookMgr(
 		WebhookServer: webhook.NewServer(webhook.Options{
 			Port:    port,
 			CertDir: certDir,
+			TLSOpts: []func(*tls.Config){certStore.ConfigureTLS},
 		}),
 	})
 	require.NoError(t, err)
@@ -267,10 +270,11 @@ func mkRotatingWebhookMgr(
 		RotationCheckFrequency: 500 * time.Millisecond,
 	}))
 	require.NoError(t, mgr.Add(&webhookcert.Syncer{
-		Client:    mgr.GetClient(),
+		Client:    mgr.GetAPIReader(),
 		SecretKey: secretKey,
 		DNSName:   dnsName,
 		CertDir:   certDir,
+		Store:     certStore,
 		Interval:  100 * time.Millisecond,
 	}))
 
