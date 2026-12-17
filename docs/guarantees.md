@@ -30,7 +30,7 @@ the machine-readable `reason` surfaced in `kubectl get migrainereleases`.
 
 | Phase | When it is entered | `Ready` condition |
 |---|---|---|
-| *(unset)* | A newly created resource before the first status write. Successful tag, migration-tag, and source resolution creates or adopts the Job on the first reconcile and writes `Running` directly. A `source.configMapRef` read or tar-validation error returns before any status write, leaving `phase` unset on a new object or unchanged on an existing one. | none yet (or the previous condition) |
+| *(unset)* | A newly created resource before the first phase/Ready status write. Successful tag, migration-tag, and source resolution creates or adopts the Job on the first reconcile and writes `Running` directly. A `source.configMapRef` read or tar-validation error leaves `phase` and `Ready` unset on a new object (or unchanged on an existing one); the archiving step may still update `status.archiveError`. | none yet (or the previous condition) |
 | `Pending` | Only after an active Job finishes while newer desired inputs are waiting: a completed v1 Job whose desired state changed mid-run, or a verified terminal legacy Job (upgraded mid-flight without `status.attempt`) deleted so current desired can run | `False` / `MigrationQueued` |
 | `Running` | Migration Job created or safely adopted after tag, migration-tag, and source validation succeed | `False` / `MigrationRunning`, or a refined reason: `MigrationConfigError`, `ImagePullError`, `SchedulingStalled` (>5 min), `MigrationRunningLong` (>30 min), `MigrationTimeout` |
 | `Applied` | Job completed successfully and the resolved desired inputs still match the run | `True` / `MigrationsApplied` |
@@ -49,9 +49,10 @@ Important distinctions:
   `Phase=Failed`, reason `MigrationTagEmpty`, and waits for the ConfigMap watch
   instead of polling. Neither enters the failed-Job no-retry hold, so recovery
   is automatic once CI writes the key. By contrast, a missing or unreadable
-  `source.configMapRef` (or a rejected catalogue tar) returns an error without
-  calling `updateStatus`: a queued release stays `Pending` (`MigrationQueued`)
-  and an already-applied release stays `Applied`.
+  `source.configMapRef` (or a rejected catalogue tar) leaves `status.phase` and
+  the `Ready` condition unchanged: a new release stays unset, a queued release
+  stays `Pending` (`MigrationQueued`), and an already-applied release stays
+  `Applied`. The catalogue-archiving step may still update `status.archiveError`.
 - **A stuck pod is `Running`, not `Pending`.** Image-pull failures and
   unschedulable pods keep the phase `Running` and refine the reason to
   `ImagePullError` or `SchedulingStalled`.

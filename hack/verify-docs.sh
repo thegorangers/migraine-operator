@@ -127,12 +127,32 @@ for field in tag migrationTag migrationsHash deployId migraineImage; do
     || fail "README.md Job hash formula '$hash_expr' is missing '$field'"
 done
 
-# 7c. Running UID mismatch fails closed; Failed recovery validates owner + fingerprint.
-grep -qF 'while a release is `Running`' docs/guarantees.md \
-  && grep -qF '`reconcileRunningJob`' docs/guarantees.md \
-  || fail "docs/guarantees.md must document the Running-phase UID-mismatch fail-closed path"
-grep -qF 'run-fingerprint' docs/guarantees.md \
-  || fail "docs/guarantees.md must document owner + fingerprint validation before adopting a replacement Job"
+# 7c. Running UID mismatch fails closed; Failed recovery and replacement adoption
+#     require owner UID + full run fingerprint. Extract each contract bullet up to
+#     the next blank line so generic mentions elsewhere in the file cannot mask a
+#     deleted paragraph or a dropped owner-UID / replacement-adoption requirement.
+extract_bullet() {
+  awk -v prefix="$2" 'index($0, prefix) == 1 { on=1 } on && /^$/ { exit } on { print }' "$1"
+}
+require_bullet_tokens() {
+  local file=$1 prefix=$2 label=$3 bullet token
+  shift 3
+  bullet=$(extract_bullet "$file" "$prefix")
+  [[ -n "$bullet" ]] || fail "$file is missing the $label paragraph"
+  for token in "$@"; do
+    grep -qF "$token" <<<"$bullet" \
+      || fail "$file $label paragraph is missing required contract detail '$token'"
+  done
+}
+require_bullet_tokens docs/guarantees.md '- **Failed-run no-retry guard:**' 'Failed-recovery' \
+  'NotFound' 'migraine_release_recovery_total' 'replacement' 'adopted' 'new UID' \
+  'owner-UID' 'run-fingerprint' 'MigrationJobReplaced'
+require_bullet_tokens docs/guarantees.md '- **Adoption vs UID replacement:**' 'adoption/UID-replacement' \
+  'ownerReference' "release's UID" 'run-fingerprint' 'replacement' 'new UID' \
+  'while a release is `Running`' '`reconcileRunningJob`' 'fails closed' 'MigrationJobReplaced'
+require_bullet_tokens docs/upgrade.md '- **Previously `Failed` releases:**' 'upgrade Failed-releases' \
+  'deleted or replaced' 'creates a fresh Job' 'adopts an existing replacement' \
+  'owner UID' 'run fingerprint' 'live Job UID'
 
 # 7d. Alerts must not blame all missing ConfigMaps on Pending; scope tag vs source errors.
 if grep -qF 'Missing ConfigMaps/empty tags' config/prometheus/alerts.yaml; then
@@ -141,5 +161,12 @@ fi
 pending_alert=$(awk '/- alert: MigraineReleaseStuckPending/,/runbook_url:/' config/prometheus/alerts.yaml)
 grep -qF 'source.configMapRef' <<<"$pending_alert" \
   || fail "MigraineReleaseStuckPending in alerts.yaml must note source.configMapRef errors leave the phase unchanged"
+
+# 7e. Source/tar errors leave phase and Ready unchanged, but archiveError may update.
+if grep -qE 'before any status write|without calling `updateStatus`' docs/guarantees.md; then
+  fail "docs/guarantees.md overstates source-error behavior: archiveError may still be updated"
+fi
+require_bullet_tokens docs/guarantees.md '- **Pre-Job tag errors are `Failed`' 'source-error' \
+  '`status.phase`' '`Ready`' '`status.archiveError`'
 
 echo "docs and examples: OK"
