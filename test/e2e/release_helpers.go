@@ -517,7 +517,10 @@ func waitForReleaseApplied(ctx context.Context, g gomega.Gomega, namespace, name
 			return
 		}
 		if errors.Is(lastErr, errReleaseFailed) || time.Now().After(deadline) {
-			g.Expect(lastErr).NotTo(gomega.HaveOccurred(), collectHarnessDiagnostics(ctx, namespace, name))
+			// Sanitize before Gomega prints the assertion error; raw Conditions
+			// remain available only in the local 0600 diagnostics file.
+			g.Expect(sanitizeError(lastErr)).NotTo(gomega.HaveOccurred(),
+				collectHarnessDiagnostics(ctx, namespace, name))
 			return
 		}
 		select {
@@ -531,6 +534,30 @@ func waitForReleaseApplied(ctx context.Context, g gomega.Gomega, namespace, name
 
 var errReleaseFailed = errors.New("migraine release failed")
 
+// formatReleaseFailure builds the PhaseFailed error from the Ready condition
+// with its message redacted so the early-failure path can never print a DSN.
+func formatReleaseFailure(name string, conditions []metav1.Condition) error {
+	for _, cond := range conditions {
+		if cond.Type == v1.ConditionReady {
+			return fmt.Errorf("%w: release %s reason=%s message=%s",
+				errReleaseFailed, name, cond.Reason, redactSecrets(cond.Message))
+		}
+	}
+	return fmt.Errorf("%w: release %s has no Ready condition", errReleaseFailed, name)
+}
+
+// sanitizeError strips registered DSNs, passwords, and inline postgres://
+// credentials from any error text before it reaches a Ginkgo/Gomega log.
+func sanitizeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errReleaseFailed) {
+		return fmt.Errorf("%w: %s", errReleaseFailed, redactSecrets(err.Error()))
+	}
+	return errors.New(redactSecrets(err.Error()))
+}
+
 func checkReleasePhase(ctx context.Context, namespace, name string) error {
 	out, err := runKubectl(ctx, kubectlGet, "migrainerelease", name, "-n", namespace, "-o", "json")
 	if err != nil {
@@ -541,7 +568,7 @@ func checkReleasePhase(ctx context.Context, namespace, name string) error {
 		return err
 	}
 	if rel.Status.Phase == v1.PhaseFailed {
-		return fmt.Errorf("%w: release %s reason=%v", errReleaseFailed, name, rel.Status.Conditions)
+		return formatReleaseFailure(name, rel.Status.Conditions)
 	}
 	if rel.Status.Phase != v1.PhaseApplied {
 		return fmt.Errorf("release %s phase=%q", name, rel.Status.Phase)

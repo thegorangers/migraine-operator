@@ -20,13 +20,18 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	v1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 const testDSN = "postgres://migraine:s3cr3t-e2e-pass@postgres.e2e.svc:5432/migraine?sslmode=disable"
@@ -119,4 +124,71 @@ func TestHarnessUnit_PreserveRawDiagnosticsSecurely(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Contains(t, string(data), testDSN, "raw file keeps unredacted evidence for the operator")
+}
+
+func TestHarnessUnit_PhaseFailedConditionRedacted(t *testing.T) {
+	registerSecret(testDSN)
+	conditions := []metav1.Condition{{
+		Type:    v1.ConditionReady,
+		Status:  metav1.ConditionFalse,
+		Reason:  "MigrationFailed",
+		Message: "apply failed for " + testDSN + " (password=s3cr3t-e2e-pass)",
+	}}
+	err := formatReleaseFailure("smoke", conditions)
+	require.ErrorIs(t, err, errReleaseFailed)
+	require.NotContains(t, err.Error(), testDSN)
+	require.NotContains(t, err.Error(), "s3cr3t-e2e-pass")
+	require.Contains(t, err.Error(), "MigrationFailed")
+
+	// Even an error assembled from raw Conditions must be sanitized before
+	// Gomega prints it, while errors.Is still detects the PhaseFailed sentinel.
+	rawErr := fmt.Errorf("%w: release smoke reason=%v", errReleaseFailed, conditions)
+	safeErr := sanitizeError(rawErr)
+	require.ErrorIs(t, safeErr, errReleaseFailed)
+	require.NotContains(t, safeErr.Error(), testDSN)
+	require.NotContains(t, safeErr.Error(), "s3cr3t-e2e-pass")
+
+	// Raw evidence stays available only in the private 0600 diagnostics file.
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	path, redacted, err := preserveRawDiagnostics(conditions[0].Message)
+	require.NoError(t, err)
+	require.NotContains(t, redacted, "s3cr3t-e2e-pass")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(data), testDSN)
+}
+
+func TestHarnessUnit_SetupTestE2EFakeKindFailure(t *testing.T) {
+	_, thisFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	repoRoot := filepath.Join(filepath.Dir(thisFile), "..", "..")
+	tmp := t.TempDir()
+	cluster := "unit-fake-kind-cluster"
+	marker := filepath.Join(tmp, "migraine-e2e-markers", cluster)
+
+	fakeKind := filepath.Join(tmp, "fake-kind")
+	script := "#!/bin/sh\ncase \"$1\" in\n" +
+		"  get) exit 0 ;;\n" +
+		"  create) echo 'simulated kind create failure' >&2; exit 1 ;;\n" +
+		"esac\nexit 0\n"
+	require.NoError(t, os.WriteFile(fakeKind, []byte(script), 0o755))
+
+	cmd := exec.Command("make", "setup-test-e2e", "KIND="+fakeKind, "KIND_CLUSTER="+cluster)
+	cmd.Dir = repoRoot
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "failing kind create must fail setup-test-e2e; output: %s", out)
+	_, statErr := os.Stat(marker)
+	require.ErrorIs(t, statErr, os.ErrNotExist, "no cleanup marker may be written when cluster creation fails")
+
+	okKind := filepath.Join(tmp, "ok-kind")
+	require.NoError(t, os.WriteFile(okKind, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	okCmd := exec.Command("make", "setup-test-e2e", "KIND="+okKind, "KIND_CLUSTER="+cluster)
+	okCmd.Dir = repoRoot
+	okCmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	out, err = okCmd.CombinedOutput()
+	require.NoError(t, err, "fake successful create should pass; output: %s", out)
+	_, statErr = os.Stat(marker)
+	require.NoError(t, statErr, "cleanup marker must be written after successful creation")
 }
