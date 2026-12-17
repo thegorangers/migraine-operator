@@ -77,6 +77,7 @@ func InstallPostgreSQL(ctx context.Context, namespace string) (string, error) {
 	}
 	dsn := fmt.Sprintf("postgres://%s:%s@%s.%s.svc.cluster.local:5432/%s?sslmode=disable",
 		postgresUser, password, postgresAppName, namespace, postgresDatabase)
+	registerSecret(dsn)
 	secret := &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{

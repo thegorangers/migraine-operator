@@ -363,15 +363,26 @@ func TestHarnessAppliesOneRevision(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
 
+	const releaseName = "smoke"
+	var harnessNS string
+	// Collect diagnostics on ANY failure in this test (CLI pin/build,
+	// PostgreSQL install, fixture apply, SQL, Events, or DSN assertions).
+	defer func() {
+		if t.Failed() {
+			t.Logf("harness failure diagnostics:\n%s", reportHarnessFailure(ctx, harnessNS, releaseName))
+		}
+	}()
+
 	t.Log("verifying the kubeconfig context belongs to the isolated Kind cluster")
 	requireKindContext(g)
 
 	t.Log("ensuring CRDs and the controller-manager are installed")
 	ensureManagerForHarness(g)
-	t.Cleanup(cleanupManagerForHarness)
+	t.Cleanup(func() { cleanupManagerForHarness(g) })
 
 	ns := createHarnessNamespace(g, "harness")
-	t.Cleanup(func() { cleanupHarnessNamespace(ns) })
+	harnessNS = ns
+	t.Cleanup(func() { cleanupHarnessNamespace(g, ns) })
 	ctx = WithNamespace(ctx, ns)
 
 	t.Log("building and loading the real migraine CLI image")
@@ -392,7 +403,7 @@ func TestHarnessAppliesOneRevision(t *testing.T) {
 	t.Log("deploying a MigraineRelease for one revision")
 	release := NewMigraineRelease(Fixture{
 		Namespace:     ns,
-		Name:          "smoke",
+		Name:          releaseName,
 		Tag:           "v1.0.0",
 		DSNSecretName: dsnSecretName,
 		ConfigMapName: "smoke-migrations",
@@ -402,6 +413,9 @@ func TestHarnessAppliesOneRevision(t *testing.T) {
 
 	t.Log("waiting for the release to reach Applied")
 	waitForReleaseApplied(ctx, g, ns, release.Name)
+
+	t.Log("checking real events.k8s.io migration Events were recorded")
+	assertMigrationEventsRecorded(ctx, g, ns, release.Name)
 
 	t.Log("checking the actual PostgreSQL schema and migraine_revisions")
 	assertTableExists(ctx, g, ns, "widgets")
@@ -414,11 +428,11 @@ func TestHarnessAppliesOneRevision(t *testing.T) {
 	g.Expect(revisions[0].DownSQL).To(ContainSubstring("DROP TABLE widgets"))
 	g.Expect(revisions[0].DeletedAt).To(BeNil())
 
-	t.Log("checking status and migration logs do not leak the DSN")
+	t.Log("checking raw status, migration logs, Events and operator logs do not leak the DSN")
 	assertNoDSNLeak(ctx, g, ns, release.Name, dsnSecretName)
 }
 
-// buildCatalogueTarB64 produces the base64-encoded tar CI stores in
+// singleJobPodName returns the single pod owned by the release's migration
 // Job. Job metadata labels are not copied onto pods by Kubernetes, so look up
 // the Job by the release label and then the pod by its job-name label.
 func singleJobPodName(g Gomega, releaseName string) string {

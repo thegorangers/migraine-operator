@@ -72,6 +72,7 @@ KIND_CLUSTER ?= migraine-operator-test-e2e
 OPERATOR_IMG ?= example.com/migraine-operator:v0.0.1
 MIGRAINE_IMG ?= migraine-e2e-cli:a7d1d4d
 MIGRAINE_CLI_ROOT ?=
+MIGRAINE_CLI_REF ?= a7d1d4de4165785642c9b797d98628df7013033f
 E2E_FOCUS ?=
 
 .PHONY: setup-test-e2e
@@ -85,7 +86,9 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
 		*) \
 			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
+			$(KIND) create cluster --name $(KIND_CLUSTER); \
+			mkdir -p "$${TMPDIR:-/tmp}/migraine-e2e-markers"; \
+			touch "$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)" ;; \
 	esac
 
 .PHONY: test-e2e
@@ -94,12 +97,20 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 	created_cache=""; \
 	if [ -z "$${KUBECACHEDIR:-}" ]; then created_cache="$$cache_dir"; fi; \
 	trap 'if [ -n "$$created_cache" ]; then rm -rf "$$created_cache"; fi' EXIT; \
+	status=0; \
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
 		OPERATOR_IMG=$(OPERATOR_IMG) MIGRAINE_IMG=$(MIGRAINE_IMG) MIGRAINE_CLI_ROOT=$(MIGRAINE_CLI_ROOT) \
-		KUBECACHEDIR="$$cache_dir" \
+		MIGRAINE_CLI_REF=$(MIGRAINE_CLI_REF) KUBECACHEDIR="$$cache_dir" \
 		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=25m \
-		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',)
-	$(MAKE) cleanup-test-e2e
+		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',) || status=$$?; \
+	marker="$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)"; \
+	if [ -f "$$marker" ]; then \
+		$(MAKE) cleanup-test-e2e && rm -f "$$marker" || { rc=$$?; \
+			echo "cleanup-test-e2e failed (exit $$rc)" >&2; [ $$status -ne 0 ] || status=$$rc; }; \
+	else \
+		echo "Leaving Kind cluster '$(KIND_CLUSTER)' untouched: not created by this harness run"; \
+	fi; \
+	exit $$status
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests

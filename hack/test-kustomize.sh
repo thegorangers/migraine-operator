@@ -50,6 +50,8 @@ manager_clusterrole() {
 base_cr=$(echo "$base" | manager_clusterrole)
 echo "$base_cr" | grep -q "migrainereleases" \
   || fail "base ClusterRole lost cluster-wide working rights"
+echo "$base_cr" | grep -q "events.k8s.io" \
+  || fail "base ClusterRole missing events.k8s.io recorder rights"
 echo "$base" | grep -q "migraine-operator-manager-cert-rolebinding" \
   || fail "base missing operator-namespace webhook cert RoleBinding"
 
@@ -72,6 +74,7 @@ echo "$ns_render" | grep -qF -- "--watch-namespaces=\$(WATCH_NAMESPACES)" || fai
 
 echo "$ns_watched" | grep -q "^  namespace: team-a$"            || fail "watched Role missing namespace team-a"
 echo "$ns_watched" | grep -q "migraine.gorangers.dev"           || fail "watched Role missing working rules"
+echo "$ns_watched" | grep -q "events.k8s.io"                    || fail "watched Role missing events.k8s.io rights"
 if echo "$ns_watched" | grep -q "secrets"; then
   fail "watched working Role must not grant Secret access"
 fi

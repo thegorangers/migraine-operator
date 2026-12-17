@@ -32,12 +32,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
-	ginkgo "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
+	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/thegorangers/migraine-operator/api/v1"
@@ -47,10 +49,14 @@ import (
 const (
 	defaultOperatorImage = "example.com/migraine-operator:v0.0.1"
 	defaultMigraineImage = "migraine-e2e-cli:a7d1d4d"
+	requiredCLIRevision  = "a7d1d4de4165785642c9b797d98628df7013033f"
+	ociRevisionLabel     = "org.opencontainers.image.revision"
 	migraineDSNKey       = "dsn"
 	releaseKindMigraine  = "MigraineRelease"
 	kubectlGet           = "get"
 	kubectlLogs          = "logs"
+	outputYAML           = "yaml"
+	diagOperatorLogs     = "operator logs"
 )
 
 type namespaceContextKey struct{}
@@ -156,20 +162,34 @@ func QueryRevisionState(ctx context.Context) ([]Revision, error) {
 	return revisions, nil
 }
 
-// LoadMigrationImage ensures imageRef is a pinned local image and loads it
-// into the isolated Kind cluster. When MIGRAINE_CLI_ROOT is set, the real
-// migraine CLI binary is built from that checkout before packaging the image.
+// LoadMigrationImage builds (or verifies) a pinned local CLI image whose
+// OCI revision label matches the expected CLI commit, then loads it into Kind.
+// When MIGRAINE_CLI_ROOT is set, its HEAD must equal MIGRAINE_CLI_REF (default
+// requiredCLIRevision) and the checkout must be completely clean.
 func LoadMigrationImage(ctx context.Context, imageRef string) error {
 	if err := validatePinnedImage(imageRef); err != nil {
 		return err
 	}
-	cliRoot := os.Getenv("MIGRAINE_CLI_ROOT")
-	if cliRoot != "" {
-		if err := buildCLIFromCheckout(ctx, cliRoot, imageRef); err != nil {
+	expectedRef := os.Getenv("MIGRAINE_CLI_REF")
+	if expectedRef == "" {
+		expectedRef = requiredCLIRevision
+	}
+	if cliRoot := os.Getenv("MIGRAINE_CLI_ROOT"); cliRoot != "" {
+		revision, err := verifyCLICheckout(ctx, cliRoot, expectedRef)
+		if err != nil {
 			return err
 		}
-	} else if _, err := runCommand(exec.CommandContext(ctx, "docker", "image", "inspect", imageRef)); err != nil {
-		return fmt.Errorf("local image %q not found and MIGRAINE_CLI_ROOT is unset: %w", imageRef, err)
+		if err := buildCLIFromCheckout(ctx, cliRoot, imageRef, revision); err != nil {
+			return err
+		}
+		expectedRef = revision
+	}
+	labels, err := inspectImageLabels(ctx, imageRef)
+	if err != nil {
+		return fmt.Errorf("inspect local image %q (MIGRAINE_CLI_ROOT unset or build failed): %w", imageRef, err)
+	}
+	if err := verifyImageRevision(labels, expectedRef); err != nil {
+		return fmt.Errorf("image %q failed source verification: %w", imageRef, err)
 	}
 	if err := utils.LoadImageToKindClusterWithName(imageRef); err != nil {
 		return fmt.Errorf("load image %q into Kind: %w", imageRef, err)
@@ -177,7 +197,69 @@ func LoadMigrationImage(ctx context.Context, imageRef string) error {
 	return nil
 }
 
-func buildCLIFromCheckout(ctx context.Context, cliRoot, imageRef string) error {
+func verifyCLICheckout(ctx context.Context, cliRoot, expectedRef string) (string, error) {
+	head, err := gitOutput(ctx, cliRoot, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("resolve CLI checkout HEAD: %w", err)
+	}
+	want, err := gitOutput(ctx, cliRoot, "rev-parse", "--verify", expectedRef+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve expected CLI ref %q: %w", expectedRef, err)
+	}
+	if head != want {
+		return "", fmt.Errorf("CLI checkout HEAD %s does not match expected ref %s (%s)", head, expectedRef, want)
+	}
+	status, err := gitOutput(ctx, cliRoot, "status", "--porcelain")
+	if err != nil {
+		return "", fmt.Errorf("check CLI checkout cleanliness: %w", err)
+	}
+	if status != "" {
+		return "", fmt.Errorf("CLI checkout %s has uncommitted or untracked changes", cliRoot)
+	}
+	return head, nil
+}
+
+func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	out, err := runCommand(cmd)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func inspectImageLabels(ctx context.Context, imageRef string) (map[string]string, error) {
+	format := "{{json .Config.Labels}}"
+	out, err := runCommand(exec.CommandContext(ctx, "docker", "image", "inspect", "--format", format, imageRef))
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(trimmed), &labels); err != nil {
+		return nil, fmt.Errorf("decode image labels: %w", err)
+	}
+	return labels, nil
+}
+
+func verifyImageRevision(labels map[string]string, expectedSHA string) error {
+	if expectedSHA == "" {
+		return fmt.Errorf("expected CLI revision is empty")
+	}
+	got := labels[ociRevisionLabel]
+	if got == "" {
+		return fmt.Errorf("image is missing required label %s", ociRevisionLabel)
+	}
+	if got != expectedSHA {
+		return fmt.Errorf("image %s=%s does not match expected CLI commit %s", ociRevisionLabel, got, expectedSHA)
+	}
+	return nil
+}
+
+func buildCLIFromCheckout(ctx context.Context, cliRoot, imageRef, revision string) error {
 	tmpDir, err := os.MkdirTemp("", "migraine-cli-image-*")
 	if err != nil {
 		return err
@@ -194,6 +276,7 @@ func buildCLIFromCheckout(ctx context.Context, cliRoot, imageRef string) error {
 	}
 
 	dockerfile := "FROM alpine:3.21\n" +
+		"LABEL " + ociRevisionLabel + "=" + revision + "\n" +
 		"COPY migraine /usr/local/bin/migraine\n" +
 		"USER 65532:65532\n" +
 		"ENTRYPOINT [\"/usr/local/bin/migraine\"]\n"
@@ -227,7 +310,7 @@ func validatePinnedImage(ref string) error {
 	}
 	lastSlash := strings.LastIndex(ref, "/")
 	lastColon := strings.LastIndex(ref, ":")
-	if lastColon < lastSlash || lastColon == len(ref)-1 {
+	if lastColon <= lastSlash || lastColon == len(ref)-1 {
 		return fmt.Errorf("image reference %q must carry an explicit tag", ref)
 	}
 	if ref[lastColon+1:] == "latest" {
@@ -262,12 +345,10 @@ func createHarnessNamespace(g gomega.Gomega, prefix string) string {
 	return name
 }
 
-func cleanupHarnessNamespace(namespace string) {
+func cleanupHarnessNamespace(g gomega.Gomega, namespace string) {
 	_, err := utils.Run(exec.Command("kubectl", "delete", "namespace", namespace,
 		"--wait=true", "--timeout=180s"))
-	if err != nil {
-		_, _ = fmt.Fprintf(ginkgo.GinkgoWriter, "failed to delete harness namespace %s: %v\n", namespace, err)
-	}
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to delete harness namespace %s", namespace)
 }
 
 // rotatedCacheDirs tracks per-run kubectl discovery caches created when the
@@ -316,11 +397,16 @@ func ensureManagerForHarness(g gomega.Gomega) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
-func cleanupManagerForHarness() {
-	_, _ = utils.Run(exec.Command("make", "undeploy"))
-	_, _ = utils.Run(exec.Command("make", "uninstall"))
-	_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", namespace,
+func cleanupManagerForHarness(g gomega.Gomega) {
+	_, err := utils.Run(exec.Command("make", "undeploy"))
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to undeploy harness manager")
+	// config/default already includes ../crd, so `make undeploy` removes the
+	// CRDs too; keep the explicit uninstall idempotent while still checking errors.
+	_, err = utils.Run(exec.Command("make", "uninstall", "ignore-not-found=true"))
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to uninstall harness CRDs")
+	_, err = utils.Run(exec.Command("kubectl", "delete", "namespace", namespace,
 		"--ignore-not-found", "--wait=true", "--timeout=120s"))
+	g.Expect(err).NotTo(gomega.HaveOccurred(), "failed to delete harness manager namespace")
 }
 
 func randomHex(n int) (string, error) {
@@ -339,19 +425,19 @@ func randomHexName(prefix string) (string, error) {
 	return prefix + "-" + suffix, nil
 }
 
-// runCommand executes cmd and strips any DSN values or passwords from output
-// before it can surface in an error message or GinkgoWriter.
+// runCommand executes cmd and returns RAW, unredacted combined output so
+// security assertions cannot be masked by redaction. Only error messages
+// formatted for humans are redacted.
 func runCommand(cmd *exec.Cmd) (string, error) {
 	if cmd.Dir == "" {
 		dir, _ := utils.GetProjectDir()
 		cmd.Dir = dir
 	}
 	out, err := cmd.CombinedOutput()
-	scrubbed := redactSecrets(string(out))
 	if err != nil {
-		return scrubbed, fmt.Errorf("command %s failed: %w: %s", cmd.Path, err, scrubbed)
+		return string(out), fmt.Errorf("command %s failed: %w: %s", cmd.Path, err, redactSecrets(string(out)))
 	}
-	return scrubbed, nil
+	return string(out), nil
 }
 
 func runKubectl(ctx context.Context, args ...string) (string, error) {
@@ -359,29 +445,38 @@ func runKubectl(ctx context.Context, args ...string) (string, error) {
 	return runCommand(cmd)
 }
 
+var (
+	secretsMu           sync.RWMutex
+	knownSecrets        = make(map[string]struct{})
+	postgresCredPattern = regexp.MustCompile(`(postgres://[^:/@\s]+:)[^@\s]*(@)`)
+)
+
+// registerSecret records a DSN and its password so human-facing diagnostics
+// redact them even when a driver or tool echoes the password on its own.
+// Raw assertion paths never consult this registry.
+func registerSecret(dsn string) {
+	if dsn == "" {
+		return
+	}
+	secretsMu.Lock()
+	defer secretsMu.Unlock()
+	knownSecrets[dsn] = struct{}{}
+	if pw := extractPassword(dsn); len(pw) >= 8 {
+		knownSecrets[pw] = struct{}{}
+	}
+}
+
 func redactSecrets(text string) string {
-	out := text
+	out := postgresCredPattern.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	secretsMu.RLock()
+	defer secretsMu.RUnlock()
+	for secret := range knownSecrets {
+		out = strings.ReplaceAll(out, secret, "[REDACTED]")
+	}
 	for _, key := range []string{"MIGRAINE_E2E_DSN", "POSTGRES_PASSWORD"} {
 		if v := os.Getenv(key); v != "" {
 			out = strings.ReplaceAll(out, v, "[REDACTED]")
 		}
-	}
-	// Mask credentials inside any postgres://user:password@host URLs.
-	for {
-		idx := strings.Index(out, "postgres://")
-		if idx < 0 {
-			break
-		}
-		prefix := out[:idx+len("postgres://")]
-		cred, tail, ok := strings.Cut(out[idx+len("postgres://"):], "@")
-		if !ok {
-			break
-		}
-		user, _, ok := strings.Cut(cred, ":")
-		if !ok {
-			break
-		}
-		out = prefix + user + ":[REDACTED]@" + tail
 	}
 	return out
 }
@@ -454,29 +549,61 @@ func checkReleasePhase(ctx context.Context, namespace, name string) error {
 	return nil
 }
 
-// collectHarnessDiagnostics gathers release, Job, Pod, and operator logs with
-// DSN credentials redacted. It is evaluated only on failure or timeout.
+// collectHarnessDiagnostics gathers raw release, Job, Pod, event, and operator
+// output, then returns a human-safe redacted view for failure messages.
 func collectHarnessDiagnostics(ctx context.Context, namespace, releaseName string) string {
+	return redactSecrets(collectHarnessDiagnosticsRaw(ctx, namespace, releaseName))
+}
+
+func collectHarnessDiagnosticsRaw(ctx context.Context, namespace, releaseName string) string {
 	var buf bytes.Buffer
-	for _, args := range [][]string{
-		{kubectlGet, releaseKindMigraine, releaseName, "-n", namespace, "-o", "yaml"},
-		{kubectlGet, "pods,jobs,events", "-n", namespace},
-	} {
-		appendKubectlOutput(ctx, &buf, args...)
-	}
-	pods, err := runKubectl(ctx, kubectlGet, "pods", "-n", namespace, "-o",
-		"jsonpath={.items[*].metadata.name}")
-	if err == nil {
-		for pod := range strings.FieldsSeq(pods) {
-			if !strings.HasPrefix(pod, "postgres-") {
-				appendKubectlOutput(ctx, &buf, kubectlLogs, pod, "-n", namespace,
-					"--all-containers", "--tail=100")
-			}
+	if namespace != "" {
+		for _, args := range [][]string{
+			{kubectlGet, releaseKindMigraine, releaseName, "-n", namespace, "-o", outputYAML},
+			{kubectlGet, "pods,jobs,events", "-n", namespace},
+		} {
+			appendKubectlOutput(ctx, &buf, args...)
+		}
+		for _, pod := range nonPostgresPods(ctx, namespace) {
+			appendKubectlOutput(ctx, &buf, kubectlLogs, pod, "-n", namespace,
+				"--all-containers", "--tail=100")
 		}
 	}
 	appendKubectlOutput(ctx, &buf, kubectlLogs, "-n", "migraine-operator-system",
-		"-l", "control-plane=controller-manager", "-c", "manager", "--tail=150")
-	return redactSecrets(buf.String())
+		"-l", "control-plane=controller-manager", "-c", "manager", "--tail=200")
+	return buf.String()
+}
+
+// reportHarnessFailure preserves raw diagnostics in a private (0600) file
+// under TMPDIR and returns only the redacted text plus the evidence path.
+func reportHarnessFailure(ctx context.Context, namespace, releaseName string) string {
+	raw := collectHarnessDiagnosticsRaw(ctx, namespace, releaseName)
+	path, redacted, err := preserveRawDiagnostics(raw)
+	if err != nil {
+		return redacted + fmt.Sprintf("\n(could not preserve raw diagnostics: %v)\n", err)
+	}
+	return redacted + fmt.Sprintf("\n[raw diagnostics preserved at %s (mode 0600)]\n", path)
+}
+
+func preserveRawDiagnostics(raw string) (path, redacted string, err error) {
+	redacted = redactSecrets(raw)
+	f, err := os.CreateTemp("", "migraine-e2e-diagnostics-*.log")
+	if err != nil {
+		return "", redacted, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return "", redacted, err
+	}
+	_, werr := f.WriteString(raw)
+	cerr := f.Close()
+	if werr != nil {
+		return "", redacted, werr
+	}
+	if cerr != nil {
+		return "", redacted, cerr
+	}
+	return f.Name(), redacted, nil
 }
 
 func appendKubectlOutput(ctx context.Context, buf *bytes.Buffer, args ...string) {
@@ -488,6 +615,21 @@ func appendKubectlOutput(ctx context.Context, buf *bytes.Buffer, args ...string)
 	_, _ = fmt.Fprintf(buf, "--- kubectl %s ---\n%s\n", strings.Join(args, " "), out)
 }
 
+func nonPostgresPods(ctx context.Context, namespace string) []string {
+	pods, err := runKubectl(ctx, kubectlGet, "pods", "-n", namespace, "-o",
+		"jsonpath={.items[*].metadata.name}")
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for pod := range strings.FieldsSeq(pods) {
+		if !strings.HasPrefix(pod, "postgres-") {
+			names = append(names, pod)
+		}
+	}
+	return names
+}
+
 func assertTableExists(ctx context.Context, g gomega.Gomega, namespace, table string) {
 	out, err := queryPostgres(ctx, namespace,
 		fmt.Sprintf("SELECT to_regclass('public.%s');", table))
@@ -495,23 +637,71 @@ func assertTableExists(ctx context.Context, g gomega.Gomega, namespace, table st
 	g.Expect(strings.TrimSpace(out)).To(gomega.Equal(table), "expected table %q to exist in PostgreSQL", table)
 }
 
+// assertNoDSNInRawOutputs checks RAW, unredacted evidence. Callers must never
+// pass redacted text here, or a real DSN/password leak would be hidden.
+func assertNoDSNInRawOutputs(outputs map[string]string, dsn string) error {
+	if dsn == "" {
+		return fmt.Errorf("DSN is empty; cannot verify secret isolation")
+	}
+	password := extractPassword(dsn)
+	if password == "" {
+		return fmt.Errorf("DSN has no password component")
+	}
+	for source, raw := range outputs {
+		if strings.Contains(raw, dsn) {
+			return fmt.Errorf("full DSN leaked into %s", source)
+		}
+		if strings.Contains(raw, password) {
+			return fmt.Errorf("DSN password leaked into %s", source)
+		}
+	}
+	return nil
+}
+
 func assertNoDSNLeak(ctx context.Context, g gomega.Gomega, namespace, releaseName, dsnSecretName string) {
-	dsnOut, err := runKubectl(ctx, "get", "secret", dsnSecretName, "-n", namespace,
+	dsnOut, err := runKubectl(ctx, kubectlGet, "secret", dsnSecretName, "-n", namespace,
 		"-o", "jsonpath={.data."+migraineDSNKey+"}")
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	decoded, err := base64.StdEncoding.DecodeString(dsnOut)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
-	password := extractPassword(string(decoded))
-	g.Expect(password).NotTo(gomega.BeEmpty())
+	dsn := string(decoded)
 
-	for _, args := range [][]string{
-		{"get", "migrainerelease", releaseName, "-n", namespace, "-o", "yaml"},
-		{"logs", "-n", namespace, "-l", "migraine.gorangers.dev/release=" + releaseName, "--all-containers"},
+	rawOutputs := make(map[string]string)
+	for key, args := range map[string][]string{
+		"release yaml":      {kubectlGet, releaseKindMigraine, releaseName, "-n", namespace, "-o", outputYAML},
+		"release status":    {kubectlGet, releaseKindMigraine, releaseName, "-n", namespace, "-o", "json"},
+		"kubernetes events": {kubectlGet, "events", "-n", namespace, "-o", outputYAML},
+		diagOperatorLogs: {kubectlLogs, "-n", "migraine-operator-system",
+			"-l", "control-plane=controller-manager", "-c", "manager", "--tail=500"},
 	} {
 		out, err := runKubectl(ctx, args...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
-		g.Expect(out).NotTo(gomega.ContainSubstring(password))
+		rawOutputs[key] = out
 	}
+	for _, pod := range nonPostgresPods(ctx, namespace) {
+		out, err := runKubectl(ctx, kubectlLogs, pod, "-n", namespace, "--all-containers")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		rawOutputs["migration pod "+pod+" logs"] = out
+	}
+	g.Expect(assertNoDSNInRawOutputs(rawOutputs, dsn)).To(gomega.Succeed(),
+		"DSN leak detected; redacted diagnostics:\n%s", collectHarnessDiagnostics(ctx, namespace, releaseName))
+}
+
+func assertMigrationEventsRecorded(ctx context.Context, g gomega.Gomega, namespace, releaseName string) {
+	// events.k8s.io/v1 does not support the involvedObject.name field selector,
+	// so list the isolated namespace's Events and filter by Regarding in Go.
+	out, err := runKubectl(ctx, kubectlGet, "events.events.k8s.io", "-n", namespace, "-o", "json")
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	var list eventsv1.EventList
+	g.Expect(json.Unmarshal([]byte(out), &list)).To(gomega.Succeed())
+	reasons := make(map[string]bool)
+	for _, ev := range list.Items {
+		if ev.Regarding.Name == releaseName && ev.Regarding.Kind == releaseKindMigraine {
+			reasons[ev.Reason] = true
+		}
+	}
+	g.Expect(reasons).To(gomega.HaveKey("MigrationStarted"), "expected events.k8s.io MigrationStarted event")
+	g.Expect(reasons).To(gomega.HaveKey("MigrationApplied"), "expected events.k8s.io MigrationApplied event")
 }
 
 func extractPassword(dsn string) string {
