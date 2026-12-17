@@ -27,6 +27,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -217,12 +218,19 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	// success, so comparing desired to last-success would miss the guard and
 	// re-adopt the same failed Job in a Failed -> Running -> Failed loop.
 	//
+	// Gate on ReasonMigrationFailed: early config resolution errors
+	// (ConfigMapNotFound, MigrationTagEmpty) also set PhaseFailed while
+	// retaining the previous successful Attempt. Holding on those would block
+	// recovery forever once the ConfigMap returns with the same values.
+	//
 	// EXCEPT when the recorded Job is gone or replaced. v0.10.0 recovery branch:
 	// if a human (or some external actor) deletes the failed Job, fall through
 	// to reconcileNewTag and re-create. Without this, MigraineRelease stays
 	// Failed forever until tag/migrationTag/migrationsHash changes — which
 	// forced operators to issue a no-op redeploy just to free the reconciler.
+	ready := meta.FindStatusCondition(release.Status.Conditions, migrainev1alpha1.ConditionReady)
 	if release.Status.Phase == migrainev1alpha1.PhaseFailed &&
+		ready != nil && ready.Reason == migrainev1alpha1.ReasonMigrationFailed &&
 		failedAttemptMatchesDesired(&release.Status, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage) {
 		jobAlive, err := r.recordedJobAlive(ctx, &release)
 		if err != nil {

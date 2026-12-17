@@ -619,6 +619,10 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 		CurrentTag:     "v1.2.0",
 		JobName:        failedJob.Name,
 		ObservedJobUID: failedJob.UID,
+		Conditions: []metav1.Condition{{
+			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1alpha1.ReasonMigrationFailed,
+		}},
 	}
 
 	scheme := newScheme()
@@ -654,6 +658,10 @@ func TestReconcile_FailedJob_RecoversWhenJobGone(t *testing.T) {
 		CurrentTag:     "v1.2.0",
 		JobName:        "test-migrations-migrate-fail",
 		ObservedJobUID: "uid-fail-gone",
+		Conditions: []metav1.Condition{{
+			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1alpha1.ReasonMigrationFailed,
+		}},
 		// Note: NO Job planted in fake cluster — simulates manual `kubectl delete`.
 	}
 
@@ -697,6 +705,10 @@ func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
 		CurrentTag:     "v1.2.0",
 		JobName:        planted.Name,
 		ObservedJobUID: "uid-original", // ← different from planted Job's UID
+		Conditions: []metav1.Condition{{
+			Type: migrav1alpha1.ConditionReady, Status: metav1.ConditionFalse,
+			Reason: migrav1alpha1.ReasonMigrationFailed,
+		}},
 	}
 
 	scheme := newScheme()
@@ -2035,6 +2047,126 @@ func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1, "must not create or re-adopt the failed Job in a loop")
 	assert.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
+}
+
+// A transient tagFrom failure after a successful run must not leave the
+// release stuck in Failed once the ConfigMap recovers with the same tag.
+// The retained Attempt belongs to a successful Job, not a failed migration.
+func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
+	svcCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
+		Data:       map[string]string{"tag": "v1.0.0"},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = ""
+	release.Spec.TagFrom = &migrav1alpha1.TagFrom{
+		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
+	}
+
+	r, cl := newReconciler(release, svcCM)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	require.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+
+	// ConfigMap loses the key temporarily: early resolution sets Failed but
+	// keeps the successful Attempt and its live completed Job.
+	svcCM.Data = map[string]string{}
+	require.NoError(t, cl.Update(ctx, svcCM))
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.Error(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+
+	// Restoring the same tag must reconcile back to Applied rather than
+	// treating the retained successful Attempt as a failed run to wait on.
+	svcCM.Data = map[string]string{"tag": "v1.0.0"}
+	require.NoError(t, cl.Update(ctx, svcCM))
+	for range 2 {
+		_, err = r.Reconcile(ctx, requestFor(release))
+		require.NoError(t, err)
+	}
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1)
+}
+
+// Same recovery contract when migrationTag temporarily resolves to empty
+// after a successful run and is then restored to the same value.
+func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
+	svcCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
+		Data:       map[string]string{"migrationTag": "v0.0.1"},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v1.0.0"
+	release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
+		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+	}
+
+	r, cl := newReconciler(release, svcCM)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	require.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
+
+	svcCM.Data["migrationTag"] = ""
+	require.NoError(t, cl.Update(ctx, svcCM))
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+
+	svcCM.Data["migrationTag"] = "v0.0.1"
+	require.NoError(t, cl.Update(ctx, svcCM))
+	for range 2 {
+		_, err = r.Reconcile(ctx, requestFor(release))
+		require.NoError(t, err)
+	}
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+	assert.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1)
 }
 
 // A change to the ConfigMap backing spec.deployIdFrom must wake the release
