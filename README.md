@@ -18,7 +18,7 @@ CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sq
 
 ### Rollback-retry safety
 
-When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
+When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId | migraineImage)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
 
 `deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key resolves to an empty value, the operator falls back to the pre-v0.8.4 deterministic hashing.
 
@@ -212,7 +212,7 @@ leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 
 | Field | Description |
 |-------|-------------|
-| `phase` | `Pending` → `Running` → `Applied` / `Failed` (early tag-resolution errors are `Failed`; unschedulable pods stay `Running`) |
+| `phase` | New releases go straight to `Running` once inputs resolve, then `Applied` / `Failed` (`Pending`/`MigrationQueued` only when a finished run leaves newer desired inputs waiting). `tagFrom`/`migrationTagFrom` errors set `Failed`; `source.configMapRef` read errors leave the phase unchanged; unschedulable pods stay `Running` |
 | `currentTag` | Image tag of the last **successful** run (unchanged on failure) |
 | `currentMigrationTag` | Migration tag of the last **successful** run |
 | `migrationsHash` | SHA-256 of the last **successful** migrations ConfigMap; selects the rollback archive |
@@ -240,13 +240,16 @@ Phase=Failed, reason `MigrationTagEmpty`: `migrationTagFrom` is configured but t
 A sustained `Pending` phase with `Ready=False, Reason=MigrationQueued` means a
 previous migration Job finished while the desired tag, migration tag, deploy ID,
 or catalogue had already changed, and the follow-up Job has not been created
-yet. Missing tag ConfigMaps (`ConfigMapNotFound`) and empty migration tags
-(`MigrationTagEmpty`) set `Failed`, not `Pending`; unschedulable pods stay
-`Running` with `SchedulingStalled`.
+yet. Missing `tagFrom`/`migrationTagFrom` ConfigMaps (`ConfigMapNotFound`) and
+empty migration tags (`MigrationTagEmpty`) set `Failed`, not `Pending`;
+unschedulable pods stay `Running` with `SchedulingStalled`. A missing or invalid
+`source.configMapRef` leaves the phase unchanged (so a queued release stays
+`Pending`/`MigrationQueued`) and logs a reconcile error.
 
 **Fix:** Check `kubectl describe migrainerelease <name>` and the operator logs.
 If the phase does not advance within a reconcile cycle (~10s), inspect the
-operator pod and the referenced source ConfigMap.
+operator pod and verify the referenced `source.configMapRef` ConfigMap exists
+and contains a valid `migrations.tar.b64` archive.
 
 ### Migration Job failed
 

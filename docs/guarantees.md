@@ -24,25 +24,34 @@ operator owns Job lifecycle, input snapshots, catalogue archives, and status.
 
 ## Release state machine
 
-`status.phase` is one of `Pending`, `Running`, `Applied`, or `Failed`.
-`status.conditions[type=Ready]` carries the machine-readable `reason` surfaced
-in `kubectl get migrainereleases`.
+`status.phase` is one of `Pending`, `Running`, `Applied`, or `Failed` (or unset
+`""` before the first status write). `status.conditions[type=Ready]` carries
+the machine-readable `reason` surfaced in `kubectl get migrainereleases`.
 
 | Phase | When it is entered | `Ready` condition |
 |---|---|---|
-| `Pending` | Initial state before the first Job is created; after a Job finishes while desired inputs have changed; or after a verified terminal legacy Job (upgraded mid-flight without `status.attempt`) is removed so current desired can run | `False` / `Pending` or `MigrationQueued` |
-| `Running` | Migration Job created or safely adopted | `False` / `MigrationRunning`, or a refined reason: `MigrationConfigError`, `ImagePullError`, `SchedulingStalled` (>5 min), `MigrationRunningLong` (>30 min), `MigrationTimeout` |
+| *(unset)* | A newly created resource before the first status write. Successful tag, migration-tag, and source resolution creates or adopts the Job on the first reconcile and writes `Running` directly. A `source.configMapRef` read or tar-validation error returns before any status write, leaving `phase` unset on a new object or unchanged on an existing one. | none yet (or the previous condition) |
+| `Pending` | Only after an active Job finishes while newer desired inputs are waiting: a completed v1 Job whose desired state changed mid-run, or a verified terminal legacy Job (upgraded mid-flight without `status.attempt`) deleted so current desired can run | `False` / `MigrationQueued` |
+| `Running` | Migration Job created or safely adopted after tag, migration-tag, and source validation succeed | `False` / `MigrationRunning`, or a refined reason: `MigrationConfigError`, `ImagePullError`, `SchedulingStalled` (>5 min), `MigrationRunningLong` (>30 min), `MigrationTimeout` |
 | `Applied` | Job completed successfully and the resolved desired inputs still match the run | `True` / `MigrationsApplied` |
-| `Failed` | Job exited non-zero, or tag resolution failed before a Job was created | `False` / `MigrationFailed`, `ConfigMapNotFound`, or `MigrationTagEmpty` |
+| `Failed` | Job exited non-zero, or `tagFrom` / `migrationTagFrom` resolution failed before a Job was created | `False` / `MigrationFailed`, `ConfigMapNotFound`, or `MigrationTagEmpty` |
 
 Important distinctions:
 
-- **Early configuration errors are `Failed`, not `Pending`.** A missing
-  `tagFrom` ConfigMap sets `Phase=Failed`, reason `ConfigMapNotFound`. A
+- **There is no initial `Pending` / `Reason=Pending` transition.** The
+  reconciler never writes `Reason=Pending` (the constant remains in the API for
+  compatibility); a healthy new release goes straight from an unset phase to
+  `Running` (`MigrationRunning`).
+- **Pre-Job tag errors are `Failed`, while source-ConfigMap errors leave the
+  phase unchanged.** A missing or unreadable `tagFrom` ConfigMap, missing key,
+  or empty tag value sets `Phase=Failed`, reason `ConfigMapNotFound`. A
   configured `migrationTagFrom` that resolves to an empty/missing key sets
   `Phase=Failed`, reason `MigrationTagEmpty`, and waits for the ConfigMap watch
   instead of polling. Neither enters the failed-Job no-retry hold, so recovery
-  is automatic once CI writes the key.
+  is automatic once CI writes the key. By contrast, a missing or unreadable
+  `source.configMapRef` (or a rejected catalogue tar) returns an error without
+  calling `updateStatus`: a queued release stays `Pending` (`MigrationQueued`)
+  and an already-applied release stays `Applied`.
 - **A stuck pod is `Running`, not `Pending`.** Image-pull failures and
   unschedulable pods keep the phase `Running` and refine the reason to
   `ImagePullError` or `SchedulingStalled`.
@@ -74,9 +83,14 @@ Desired inputs and observed runs are deliberately separated:
 - **Failed-run no-retry guard:** an unchanged `Failed` release with reason
   `MigrationFailed` is compared against `status.attempt`, not against
   last-success fields. The controller neither re-adopts the same failed Job nor
-  enters a `Running`/`Failed` hot loop. If that failed Job is later deleted or
-  replaced, the next reconcile creates a fresh Job and increments
-  `migraine_release_recovery_total{namespace, name}`.
+  enters a `Running`/`Failed` hot loop. If the recorded Job is `NotFound` or its
+  name now resolves to a Job with a different UID, the controller increments
+  `migraine_release_recovery_total{namespace, name}` and enters the normal
+  Job-creation path. It creates a fresh Job when the deterministic name is
+  free; if a replacement Job already occupies that name, the replacement is
+  adopted (and its new UID recorded) only after passing the same owner-UID and
+  full run-fingerprint check as any other `AlreadyExists` Job. Otherwise the
+  reconcile fails closed with `MigrationJobReplaced`.
 
 ### Desired state changes while a Job is `Running`
 
@@ -99,13 +113,19 @@ Desired inputs and observed runs are deliberately separated:
   fingerprint is stored in the Job annotation
   `migraine.gorangers.dev/run-fingerprint` so a short-name collision can never
   silently adopt a different run.
-- **Adoption:** on `AlreadyExists`, the controller adopts a Job only if its
-  controller `ownerReference` matches this release's UID (accepting `v1`,
-  `v1alpha1`, and `v1beta1` owner versions so Jobs created by `v1.6.0` remain
-  adoptable) **and** the run-fingerprint annotation matches. Otherwise it sets
-  `Ready=False`, reason `MigrationJobReplaced`, and fails closed. A live Job
-  whose UID differs from `status.observedJobUID` is likewise never adopted or
-  allowed to write an outcome.
+- **Adoption vs UID replacement:** on `AlreadyExists` during Job creation, the
+  controller adopts a Job (including a replacement Job encountered during
+  Failed recovery) only if its controller `ownerReference` matches this
+  release's UID (accepting `v1`, `v1alpha1`, and `v1beta1` owner versions so
+  Jobs created by `v1.6.0` remain adoptable) **and** the run-fingerprint
+  annotation matches. The replacement's new UID is then recorded in
+  `status.attempt.jobUID` and `status.observedJobUID`. An owner or fingerprint
+  mismatch sets `Ready=False`, reason `MigrationJobReplaced`, and fails closed.
+  Separately, **while a release is `Running`**, a live Job whose name matches
+  `status.attempt.jobName` but whose UID differs from `status.observedJobUID`
+  is never adopted or allowed to write an outcome: `reconcileRunningJob`
+  immediately fails closed with `MigrationJobReplaced` without entering the
+  Failed-recovery path.
 - **ConfigMap source safety:** a `source.configMapRef` catalogue
   (`migrations.tar.b64`) is decoded and checked before any Job is created:
   only regular files and directories with clean relative paths are accepted.

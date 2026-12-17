@@ -16,6 +16,19 @@ jobs:
     steps:
       - name: Clone the code
         uses: actions/checkout@v6
+        with:
+          # upgrade_test.go builds the baseline from `git archive v1.6.0`.
+          # actions/checkout defaults to fetch-depth: 1 without tags, which
+          # leaves the v1.6.0 tag absent on branch and PR checkouts.
+          fetch-depth: 0
+
+      - name: Verify v1.6.0 upgrade baseline is available
+        run: |
+          if ! git rev-parse --verify --quiet 'refs/tags/v1.6.0^{commit}' >/dev/null; then
+            echo "::error::Tag v1.6.0 is missing (shallow checkout?). The upgrade e2e requires fetch-depth: 0 or an explicit fetch of refs/tags/v1.6.0."
+            exit 1
+          fi
+          git archive --format=tar refs/tags/v1.6.0 > /dev/null
 
       - name: Setup Go
         uses: actions/setup-go@v6

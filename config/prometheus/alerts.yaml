@@ -40,9 +40,9 @@ spec:
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#a-migration-that-will-not-finish
 
         # Phase=Failed covers both a failed migration Job (which may have
-        # applied part of its catalogue) and pre-Job configuration errors
-        # (ConfigMapNotFound, MigrationTagEmpty). The Ready reason tells them
-        # apart; both need a person before the next deploy.
+        # applied part of its catalogue) and pre-Job tag-resolution errors from
+        # tagFrom/migrationTagFrom (ConfigMapNotFound, MigrationTagEmpty). The
+        # Ready reason tells them apart; both need a person before the next deploy.
         - alert: MigraineMigrationFailed
           expr: migraine_release_phase{phase="Failed"} == 1
           for: 5m
@@ -58,14 +58,16 @@ spec:
               in the Job logs, then check migraine_revisions and
               migraine_repair_operations for partial-apply state before
               retrying. Reason=ConfigMapNotFound or MigrationTagEmpty: the Job
-              was never created — fix the tag/migrationTag ConfigMap written
-              by CI. `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
+              was never created — fix the tagFrom/migrationTagFrom ConfigMap
+              written by CI. `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#recovering-from-failed-state-v0100-automatic
 
         # Sustained Pending after the first reconcile means a Job finished
         # while desired inputs had already changed (Reason=MigrationQueued)
-        # and the follow-up Job has not started. Missing ConfigMaps/empty tags
-        # are Failed; unschedulable pods are Running (SchedulingStalled).
+        # and the follow-up Job has not started. Missing tagFrom/migrationTagFrom
+        # ConfigMaps or empty tags are Failed; a missing source.configMapRef
+        # leaves the previous phase unchanged (including Pending/MigrationQueued);
+        # unschedulable pods are Running (SchedulingStalled).
         - alert: MigraineReleaseStuckPending
           expr: migraine_release_phase{phase="Pending"} == 1
           for: 15m
@@ -78,8 +80,10 @@ spec:
             description: >-
               No migration Job is running and the release has not reached
               Applied. Sustained Pending normally means Reason=MigrationQueued
-              (desired state changed while the previous Job ran). Read the
-              Ready condition's reason and check operator logs —
+              (desired state changed while the previous Job ran); if the new
+              source.configMapRef is also missing or invalid, the reconcile
+              errors without updating status. Read the Ready condition's reason
+              and operator logs —
               `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md
 

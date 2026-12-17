@@ -5,6 +5,8 @@
 #   3. Local paths passed to `kubectl apply -f/-k` in README/docs exist.
 #   4. Relative Markdown links in README and the operational guides resolve.
 #   5. Every Ready-condition Reason constant in api/v1 is documented.
+#   6. test-e2e.yml fetches full history and guards refs/tags/v1.6.0 before e2e.
+#   7. State-machine, Job-hash, replacement, and alert text match controller behavior.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -96,5 +98,48 @@ for reason in $reasons; do
   grep -qF "\`$reason\`" docs/guarantees.md \
     || fail "Reason '$reason' from api/v1/migrainerelease_types.go is not documented in docs/guarantees.md"
 done
+
+# 6. The Kind upgrade e2e extracts the v1.6.0 baseline via `git archive v1.6.0`.
+#    A default shallow actions/checkout leaves tags absent, so the workflow must
+#    fetch full history and fail fast on a missing baseline tag before running e2e.
+e2e_wf=.github/workflows/test-e2e.yml
+[[ -f "$e2e_wf" ]] || fail "missing $e2e_wf"
+grep -qE 'fetch-depth:[[:space:]]*0' "$e2e_wf" \
+  || fail "$e2e_wf must set fetch-depth: 0 so the v1.6.0 tag is available for git archive"
+guard_line=$(grep -nE "git rev-parse --verify.*refs/tags/v1\.6\.0" "$e2e_wf" | head -n1 | cut -d: -f1 || true)
+e2e_line=$(grep -nE '^[[:space:]]*run:[[:space:]]*make test-e2e' "$e2e_wf" | head -n1 | cut -d: -f1 || true)
+[[ -n "$guard_line" && -n "$e2e_line" && "$guard_line" -lt "$e2e_line" ]] \
+  || fail "$e2e_wf must verify refs/tags/v1.6.0 before running make test-e2e"
+
+# 7a. A new release transitions straight to Running; Pending is only MigrationQueued.
+pending_row=$(grep -E '^\| `Pending` \|' docs/guarantees.md || true)
+[[ -n "$pending_row" ]] || fail "docs/guarantees.md is missing the Pending state-machine row"
+if grep -qi 'initial state' <<<"$pending_row"; then
+  fail "docs/guarantees.md Pending row must not claim an initial Pending transition"
+fi
+grep -qF 'never writes `Reason=Pending`' docs/guarantees.md \
+  || fail "docs/guarantees.md must document that the reconciler never writes Reason=Pending"
+
+# 7b. The README Job-name hash formula must list every input used by migrationJobName.
+hash_expr=$(grep -oE 'sha256\([^)]+\)' README.md | head -n1 || true)
+for field in tag migrationTag migrationsHash deployId migraineImage; do
+  grep -qw "$field" <<<"$hash_expr" \
+    || fail "README.md Job hash formula '$hash_expr' is missing '$field'"
+done
+
+# 7c. Running UID mismatch fails closed; Failed recovery validates owner + fingerprint.
+grep -qF 'while a release is `Running`' docs/guarantees.md \
+  && grep -qF '`reconcileRunningJob`' docs/guarantees.md \
+  || fail "docs/guarantees.md must document the Running-phase UID-mismatch fail-closed path"
+grep -qF 'run-fingerprint' docs/guarantees.md \
+  || fail "docs/guarantees.md must document owner + fingerprint validation before adopting a replacement Job"
+
+# 7d. Alerts must not blame all missing ConfigMaps on Pending; scope tag vs source errors.
+if grep -qF 'Missing ConfigMaps/empty tags' config/prometheus/alerts.yaml; then
+  fail "config/prometheus/alerts.yaml makes an unqualified claim about missing ConfigMaps"
+fi
+pending_alert=$(awk '/- alert: MigraineReleaseStuckPending/,/runbook_url:/' config/prometheus/alerts.yaml)
+grep -qF 'source.configMapRef' <<<"$pending_alert" \
+  || fail "MigraineReleaseStuckPending in alerts.yaml must note source.configMapRef errors leave the phase unchanged"
 
 echo "docs and examples: OK"

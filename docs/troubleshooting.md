@@ -19,6 +19,11 @@ remediations:
 | `DeletionPending` | The release is being deleted, but a migration is still applying | Wait — the delete completes on its own when the Job finishes. See [Deleting a release while a migration is running](#deleting-a-release-while-a-migration-is-running). |
 | `MigrationFailed` | Job exited non-zero (migraine error, OOMKilled, etc.) | `kubectl logs job/<release>-migrate-<hash>` — read migraine's own error output. Also check `migraine_revisions` table for partial-apply state. |
 
+A missing or invalid `source.configMapRef` (or a tar archive rejected by
+validation) is different from `ConfigMapNotFound`: the reconciler returns an
+error before updating status, so the phase stays unchanged (a queued release
+remains `Pending`/`MigrationQueued`) and the cause appears in the operator logs.
+
 ## A migration that will not finish
 
 There are two separate mechanisms here, and only one of them terminates

@@ -86,8 +86,10 @@ kubectl get crd migrainereleases.migraine.gorangers.dev \
   `observedJobUID`, and the full `status.conditions` array (including
   `observedGeneration` and `lastTransitionTime`) survive the storage switch
   unchanged. If the failed Job is still present, the no-retry guard holds; if
-  the failed Job is deleted or replaced, the v1 controller creates a fresh Job,
-  records `status.attempt`, and recovers automatically.
+  the failed Job is deleted or replaced, the v1 controller creates a fresh Job
+  (or adopts an existing replacement at the deterministic name only after
+  verifying the release owner UID and full run fingerprint), records
+  `status.attempt` with the live Job UID, and recovers automatically.
 - **Historical `v1.6.0` alpha conversion note:** `v1.6.0`'s own `v1alpha1` ↔
   `v1beta1` storage conversion dropped `spec.historyLimit`. That loss happened
   when `v1.6.0` first converted the object and cannot be reconstructed by the

@@ -143,12 +143,16 @@ deleted.
    - `MigraineMigrationStuck` — Job running >30 min (`critical`)
    - `MigraineMigrationFailed` — `Phase=Failed` for 5 min (`critical`). Check
      the `Ready` reason first: `MigrationFailed` means the Job exited non-zero;
-     `ConfigMapNotFound` / `MigrationTagEmpty` are pre-Job config errors.
+     `ConfigMapNotFound` / `MigrationTagEmpty` are pre-Job `tagFrom` /
+     `migrationTagFrom` resolution errors.
    - `MigraineReleaseStuckPending` — `Phase=Pending` for 15 min (`warning`).
      Sustained `Pending` normally means `Reason=MigrationQueued`: a Job
      finished while desired inputs had changed and the follow-up Job has not
-     started. Early config errors are `Failed`, and unschedulable pods are
-     `Running` (`SchedulingStalled`).
+     started. Missing `tagFrom`/`migrationTagFrom` ConfigMaps or empty tag
+     values are `Failed`; a missing or invalid `source.configMapRef` returns an
+     error without updating status, so a queued release stays
+     `Pending`/`MigrationQueued`. Unschedulable pods are `Running`
+     (`SchedulingStalled`).
    - `MigraineJobRecoveryChurn` — >3 Job re-creations in 1h (`warning`)
    - `MigraineOperatorDown` — metrics target absent for 10 min (`critical`)
 
