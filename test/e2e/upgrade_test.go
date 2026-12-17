@@ -46,6 +46,7 @@ const (
 
 type releaseSnapshot struct {
 	UID        string         `json:"uid"`
+	Generation int64          `json:"generation"`
 	Finalizers []string       `json:"finalizers"`
 	Spec       map[string]any `json:"spec"`
 	Status     map[string]any `json:"status"`
@@ -347,6 +348,7 @@ spec:
 		failedBefore = captureRelease(NewGomega(Fail), "upgrade-failed", "v1alpha1")
 
 		Expect(failedBefore.UID).NotTo(BeEmpty())
+		Expect(failedBefore.Generation).To(BeNumerically(">", 1), "image patch must have bumped generation")
 		Expect(failedBefore.Finalizers).To(ContainElement(migrationFinalizer))
 		Expect(failedBefore.Status["phase"]).To(Equal("Failed"))
 		Expect(failedBefore.Status["currentTag"]).To(Equal("v0.0.1"))
@@ -439,7 +441,7 @@ spec:
 					apiVersion, failedBefore.Status["conditions"], after.Status["conditions"])
 				g.Expect(equality.Semantic.DeepEqual(failedBefore.Status, after.Status)).To(
 					BeTrue(), "failed status lost or mutated via %s", apiVersion)
-				assertReadyCondition(g, after.Status["conditions"], "MigrationFailed")
+				assertReadyCondition(g, after.Status["conditions"], "MigrationFailed", failedBefore.Generation)
 			}, 90*time.Second, 2*time.Second).Should(Succeed(), "failed cross-version read via %s", apiVersion)
 		}
 
@@ -512,7 +514,7 @@ func waitManagerReady(image string) {
 	}())
 }
 
-func assertReadyCondition(g Gomega, rawConditions any, wantReason string) {
+func assertReadyCondition(g Gomega, rawConditions any, wantReason string, wantGeneration int64) {
 	list, ok := rawConditions.([]any)
 	g.Expect(ok).To(BeTrue(), "conditions must be a list")
 	for _, item := range list {
@@ -523,7 +525,7 @@ func assertReadyCondition(g Gomega, rawConditions any, wantReason string) {
 		g.Expect(cond["status"]).To(Equal("False"))
 		g.Expect(cond["reason"]).To(Equal(wantReason))
 		g.Expect(cond["message"]).NotTo(BeEmpty())
-		g.Expect(cond["observedGeneration"]).To(BeEquivalentTo(1))
+		g.Expect(cond["observedGeneration"]).To(BeEquivalentTo(wantGeneration))
 		g.Expect(cond["lastTransitionTime"]).NotTo(BeEmpty())
 		return
 	}
@@ -542,6 +544,7 @@ func captureRelease(g Gomega, name, apiVersion string) releaseSnapshot {
 
 	snap := releaseSnapshot{
 		UID:        meta["uid"].(string),
+		Generation: int64(meta["generation"].(float64)),
 		Spec:       spec,
 		Status:     status,
 		Finalizers: []string{},
