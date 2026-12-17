@@ -39,6 +39,7 @@ const (
 	previousImage      = "example.com/migraine-operator:v1.6.0"
 	upgradeSlowImage   = "migraine-upgrade-slow:v0.0.1"
 	upgradeFastImage   = "migraine-upgrade-fast:v0.0.1"
+	upgradeFailImage   = "migraine-upgrade-fail:v1.0.0"
 	migrationFinalizer = "migraine.gorangers.dev/migration-protection"
 )
 
@@ -57,9 +58,10 @@ type releaseSnapshot struct {
 // in-flight migration Job running until the new v1 controller observes it.
 var _ = Describe("Upgrade from v1.6.0", Ordered, func() {
 	var (
-		workDir     string
-		alphaBefore releaseSnapshot
-		betaBefore  releaseSnapshot
+		workDir      string
+		alphaBefore  releaseSnapshot
+		betaBefore   releaseSnapshot
+		failedBefore releaseSnapshot
 	)
 
 	BeforeAll(func() {
@@ -149,6 +151,13 @@ ENTRYPOINT ["/slow.sh"]
 		Expect(err).NotTo(HaveOccurred())
 		Expect(utils.LoadImageToKindClusterWithName(upgradeFastImage)).To(Succeed())
 
+		failCtx := filepath.Join(workDir, "fail-docker")
+		Expect(os.MkdirAll(failCtx, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(failCtx, "Dockerfile"), []byte("FROM "+upgradeSlowImage+"\nENTRYPOINT [\"/fail.sh\"]\n"), 0o644)).To(Succeed())
+		_, err = utils.Run(exec.Command("docker", "build", "-t", upgradeFailImage, failCtx))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(utils.LoadImageToKindClusterWithName(upgradeFailImage)).To(Succeed())
+
 		By("creating manager namespace and installing " + previousVersion + " CRDs and controller")
 		_, err = utils.Run(exec.Command("kubectl", "create", "ns", namespace))
 		Expect(err).NotTo(HaveOccurred())
@@ -188,7 +197,7 @@ ENTRYPOINT ["/slow.sh"]
 
 	AfterAll(func() {
 		By("removing upgrade test releases while candidate controller is running")
-		for _, name := range []string{"upgrade-alpha", "upgrade-beta"} {
+		for _, name := range []string{"upgrade-alpha", "upgrade-beta", "upgrade-failed"} {
 			for attempt := 0; attempt < 10; attempt++ {
 				_, err := utils.Run(exec.Command("kubectl", "--request-timeout=10s", "patch", "migrainerelease", name,
 					"-n", namespace, "--type=merge", "-p", `{"metadata":{"finalizers":[]}}`))
@@ -213,7 +222,7 @@ ENTRYPOINT ["/slow.sh"]
 		if CurrentSpecReport().Failed() {
 			out, _ := utils.Run(exec.Command("kubectl", "get", "migrainereleases,jobs,pods", "-n", namespace))
 			_, _ = fmt.Fprintf(GinkgoWriter, "Upgrade resources on failure:\n%s\n", out)
-			for _, name := range []string{"upgrade-alpha", "upgrade-beta"} {
+			for _, name := range []string{"upgrade-alpha", "upgrade-beta", "upgrade-failed"} {
 				yml, _ := utils.Run(exec.Command("kubectl", "get", "migrainerelease", name, "-n", namespace, "-o", "yaml"))
 				_, _ = fmt.Fprintf(GinkgoWriter, "Release %s:\n%s\n", name, yml)
 			}
@@ -276,7 +285,26 @@ spec:
     requests:
       cpu: 10m
       memory: 32Mi
-`, namespace, upgradeFastImage, namespace, upgradeSlowImage)
+---
+apiVersion: migraine.gorangers.dev/v1alpha1
+kind: MigraineRelease
+metadata:
+  name: upgrade-failed
+  namespace: %s
+  annotations:
+    upgrade-test: failed-preserved
+spec:
+  tag: v0.0.1
+  source:
+    configMapRef:
+      name: upgrade-migrations
+  migraineImage: %s
+  dsn:
+    secretRef:
+      name: upgrade-dsn
+      key: dsn
+  historyLimit: 2
+`, namespace, upgradeFastImage, namespace, upgradeSlowImage, namespace, upgradeFastImage)
 
 		Eventually(func() error {
 			cmd := exec.Command("kubectl", "apply", "-f", "-")
@@ -296,8 +324,34 @@ spec:
 			g.Expect(out).NotTo(BeEmpty())
 		}, 60*time.Second, 2*time.Second).Should(Succeed())
 
+		// Let upgrade-failed apply once so v1.6.0 records CurrentTag and the
+		// catalogue hash, then switch its image to the failing fixture. With
+		// unchanged tag/hash v1.6.0 settles into Failed instead of hot-looping.
+		Eventually(func(g Gomega) {
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.phase}")).To(Equal("Applied"))
+		}, 90*time.Second, 2*time.Second).Should(Succeed())
+		_, err := utils.Run(exec.Command("kubectl", "patch", "migrainerelease", "upgrade-failed",
+			"-n", namespace, "--type=merge", "-p",
+			fmt.Sprintf(`{"spec":{"migraineImage":%q}}`, upgradeFailImage)))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.phase}")).To(Equal("Failed"))
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed",
+				`{.status.conditions[?(@.type=="Ready")].reason}`)).To(Equal("MigrationFailed"))
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.jobName}")).NotTo(BeEmpty())
+		}, 90*time.Second, 2*time.Second).Should(Succeed())
+
 		alphaBefore = captureRelease(NewGomega(Fail), "upgrade-alpha", "v1alpha1")
 		betaBefore = captureRelease(NewGomega(Fail), "upgrade-beta", "v1beta1")
+		failedBefore = captureRelease(NewGomega(Fail), "upgrade-failed", "v1alpha1")
+
+		Expect(failedBefore.UID).NotTo(BeEmpty())
+		Expect(failedBefore.Finalizers).To(ContainElement(migrationFinalizer))
+		Expect(failedBefore.Status["phase"]).To(Equal("Failed"))
+		Expect(failedBefore.Status["currentTag"]).To(Equal("v0.0.1"))
+		Expect(failedBefore.JobName).NotTo(BeEmpty())
+		Expect(failedBefore.JobUID).NotTo(BeEmpty())
+		Expect(failedBefore.JobOwnerGV).To(Equal("migraine.gorangers.dev/v1alpha1"))
 
 		Expect(alphaBefore.UID).NotTo(BeEmpty())
 		Expect(alphaBefore.Finalizers).To(ContainElement(migrationFinalizer))
@@ -311,7 +365,7 @@ spec:
 			"v1.6.0 creates Jobs owned by the v1alpha1 APIVersion")
 
 		By("installing candidate CRDs with v1 storage + conversion hub and deploying the v1 controller")
-		_, err := utils.Run(exec.Command("make", "install"))
+		_, err = utils.Run(exec.Command("make", "install"))
 		Expect(err).NotTo(HaveOccurred())
 		_, err = utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
 		Expect(err).NotTo(HaveOccurred())
@@ -362,6 +416,40 @@ spec:
 			Expect(appliedBeta.Status["attempt"]).NotTo(BeNil(), "replacement run must record status.attempt")
 			Expect(jsonpath(NewGomega(Fail), "job", appliedBeta.JobName, "{.status.succeeded}")).To(Equal("1"))
 		}
+
+		By("verifying legacy failed status survives the storage switch across served versions")
+		for _, apiVersion := range []string{"v1", "v1alpha1", "v1beta1"} {
+			Eventually(func(g Gomega) {
+				after := captureRelease(g, "upgrade-failed", apiVersion)
+				g.Expect(after.UID).To(Equal(failedBefore.UID), "failed UID changed via %s", apiVersion)
+				g.Expect(after.Finalizers).To(ContainElement(migrationFinalizer))
+				g.Expect(after.Spec).To(Equal(failedBefore.Spec), "failed spec lost via %s", apiVersion)
+				g.Expect(after.Status["phase"]).To(Equal("Failed"), "failed phase lost via %s", apiVersion)
+				g.Expect(after.Status["currentTag"]).To(Equal("v0.0.1"))
+				g.Expect(after.JobName).To(Equal(failedBefore.JobName), "legacy jobName lost via %s", apiVersion)
+				g.Expect(after.JobUID).To(Equal(failedBefore.JobUID), "legacy observedJobUID lost via %s", apiVersion)
+			}, 90*time.Second, 2*time.Second).Should(Succeed(), "failed cross-version read via %s", apiVersion)
+		}
+
+		By("deleting the failed Job and verifying the v1 controller retries the recovery")
+		_, err = utils.Run(exec.Command("kubectl", "delete", "job", failedBefore.JobName,
+			"-n", namespace, "--wait=true", "--timeout=60s"))
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func(g Gomega) {
+			recovered := captureRelease(g, "upgrade-failed", "v1")
+			g.Expect(recovered.UID).To(Equal(failedBefore.UID))
+			g.Expect(recovered.JobName).NotTo(BeEmpty())
+			g.Expect(recovered.JobUID).NotTo(Equal(failedBefore.JobUID), "expected a fresh Job after deleting the failed one")
+			attempt, ok := recovered.Status["attempt"].(map[string]any)
+			g.Expect(ok).To(BeTrue(), "recovered run must populate status.attempt")
+			g.Expect(attempt["tag"]).To(Equal("v0.0.1"))
+			g.Expect(attempt["migraineImage"]).To(Equal(upgradeFailImage))
+			g.Expect(attempt["jobName"]).To(Equal(recovered.JobName))
+			g.Expect(attempt["jobUID"]).To(Equal(recovered.JobUID))
+			g.Expect(recovered.Status["phase"]).To(Equal("Failed"))
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed",
+				`{.status.conditions[?(@.type=="Ready")].reason}`)).To(Equal("MigrationFailed"))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
 
 		By("verifying applied-history state survived and served v1alpha1/v1beta1 writes work post-upgrade")
 		Eventually(func(g Gomega) {

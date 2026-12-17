@@ -213,10 +213,11 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	zeroAlpha := &v1alpha1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "zero-limit", Namespace: "apps"},
 		Spec: v1alpha1.MigraineReleaseSpec{
-			Tag:          "v2.3.4",
-			Source:       v1alpha1.SourceSpec{ConfigMapRef: &v1alpha1.ConfigMapRef{Name: "sql"}},
-			DSN:          v1alpha1.DSNSpec{SecretRef: v1alpha1.SecretKeyRef{Name: "db", Key: "dsn"}},
-			HistoryLimit: ptr.To(int32(0)),
+			Tag:                        "v2.3.4",
+			Source:                     v1alpha1.SourceSpec{ConfigMapRef: &v1alpha1.ConfigMapRef{Name: "sql"}},
+			DSN:                        v1alpha1.DSNSpec{SecretRef: v1alpha1.SecretKeyRef{Name: "db", Key: "dsn"}},
+			HistoryLimit:               ptr.To(int32(0)),
+			JobTTLSecondsAfterFinished: ptr.To(int32(0)),
 		},
 		Status: v1alpha1.MigraineReleaseStatus{
 			Phase:        v1alpha1.PhaseApplied,
