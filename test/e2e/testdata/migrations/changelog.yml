@@ -1,0 +1,6 @@
+version: v1.0.0
+revisions:
+  - name: 0001_create_widgets
+    hash:
+      up: h2:tb5ZYw/VTP6S2ZkeS0pRiSJ13ck5eNoLTJ1u7xk79PY=
+      down: h2:D16OqVwa+lyV8cXbpILYpkD2fkxV4E53VWbYRMUao3w=

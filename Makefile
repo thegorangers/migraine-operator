@@ -69,6 +69,10 @@ verify-docs: ## Verify documentation examples, referenced commands, links, and c
 # CertManager is installed by default; skip with:
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= migraine-operator-test-e2e
+OPERATOR_IMG ?= example.com/migraine-operator:v0.0.1
+MIGRAINE_IMG ?= migraine-e2e-cli:a7d1d4d
+MIGRAINE_CLI_ROOT ?=
+E2E_FOCUS ?=
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
@@ -86,7 +90,15 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
+	@cache_dir="$${KUBECACHEDIR:-$$(mktemp -d "$${TMPDIR:-/tmp}/migraine-kubecache.XXXXXX")}"; \
+	created_cache=""; \
+	if [ -z "$${KUBECACHEDIR:-}" ]; then created_cache="$$cache_dir"; fi; \
+	trap 'if [ -n "$$created_cache" ]; then rm -rf "$$created_cache"; fi' EXIT; \
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
+		OPERATOR_IMG=$(OPERATOR_IMG) MIGRAINE_IMG=$(MIGRAINE_IMG) MIGRAINE_CLI_ROOT=$(MIGRAINE_CLI_ROOT) \
+		KUBECACHEDIR="$$cache_dir" \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=25m \
+		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',)
 	$(MAKE) cleanup-test-e2e
 
 .PHONY: cleanup-test-e2e

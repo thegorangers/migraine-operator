@@ -22,11 +22,13 @@ package e2e
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -353,7 +355,70 @@ spec:
 	})
 })
 
-// singleJobPodName returns the single pod owned by the release's migration
+// TestHarnessAppliesOneRevision is the joint Kind/PostgreSQL smoke test:
+// it provisions an isolated PostgreSQL instance in a random-suffix namespace,
+// deploys one real revision with the CLI built from MIGRAINE_CLI_ROOT, and
+// verifies both the resulting schema and the migraine_revisions bookkeeping.
+func TestHarnessAppliesOneRevision(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	t.Log("verifying the kubeconfig context belongs to the isolated Kind cluster")
+	requireKindContext(g)
+
+	t.Log("ensuring CRDs and the controller-manager are installed")
+	ensureManagerForHarness(g)
+	t.Cleanup(cleanupManagerForHarness)
+
+	ns := createHarnessNamespace(g, "harness")
+	t.Cleanup(func() { cleanupHarnessNamespace(ns) })
+	ctx = WithNamespace(ctx, ns)
+
+	t.Log("building and loading the real migraine CLI image")
+	cliImage := configuredMigraineImage()
+	g.Expect(LoadMigrationImage(ctx, cliImage)).To(Succeed())
+
+	t.Log("installing PostgreSQL and a unique DSN Secret")
+	dsnSecretName, err := InstallPostgreSQL(ctx, ns)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	t.Log("creating the migration ConfigMap from testdata/migrations")
+	archiveB64, err := buildTestdataCatalogueTarB64()
+	g.Expect(err).NotTo(HaveOccurred())
+	_, err = runKubectl(ctx, "create", "configmap", "smoke-migrations",
+		"-n", ns, "--from-literal=migrations.tar.b64="+archiveB64)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	t.Log("deploying a MigraineRelease for one revision")
+	release := NewMigraineRelease(Fixture{
+		Namespace:     ns,
+		Name:          "smoke",
+		Tag:           "v1.0.0",
+		DSNSecretName: dsnSecretName,
+		ConfigMapName: "smoke-migrations",
+		MigraineImage: cliImage,
+	})
+	g.Expect(applyMigraineRelease(ctx, release)).To(Succeed())
+
+	t.Log("waiting for the release to reach Applied")
+	waitForReleaseApplied(ctx, g, ns, release.Name)
+
+	t.Log("checking the actual PostgreSQL schema and migraine_revisions")
+	assertTableExists(ctx, g, ns, "widgets")
+	revisions, err := QueryRevisionState(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(revisions).To(HaveLen(1))
+	g.Expect(revisions[0].Name).To(Equal("0001_create_widgets"))
+	g.Expect(revisions[0].Tag).To(Equal("v1.0.0"))
+	g.Expect(revisions[0].Checksum).NotTo(BeEmpty())
+	g.Expect(revisions[0].DownSQL).To(ContainSubstring("DROP TABLE widgets"))
+	g.Expect(revisions[0].DeletedAt).To(BeNil())
+
+	t.Log("checking status and migration logs do not leak the DSN")
+	assertNoDSNLeak(ctx, g, ns, release.Name, dsnSecretName)
+}
+
+// buildCatalogueTarB64 produces the base64-encoded tar CI stores in
 // Job. Job metadata labels are not copied onto pods by Kubernetes, so look up
 // the Job by the release label and then the pod by its job-name label.
 func singleJobPodName(g Gomega, releaseName string) string {

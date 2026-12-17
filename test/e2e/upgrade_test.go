@@ -71,6 +71,7 @@ var _ = Describe("Upgrade from v1.6.0", Ordered, func() {
 		_, _ = utils.Run(exec.Command("make", "uninstall"))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "crd", "migrainereleases.migraine.gorangers.dev",
 			"--ignore-not-found", "--wait=true", "--timeout=60s"))
+		rotateKubectlDiscoveryCache(NewGomega(Fail))
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "ns", namespace,
 			"--ignore-not-found", "--wait=true", "--timeout=120s"))
 		_, err := utils.Run(exec.Command("kubectl", "wait", "--for=condition=Ready", "node", "--all", "--timeout=60s"))
@@ -375,6 +376,7 @@ spec:
 		By("installing candidate CRDs with v1 storage + conversion hub and deploying the v1 controller")
 		_, err = utils.Run(exec.Command("make", "install"))
 		Expect(err).NotTo(HaveOccurred())
+		rotateKubectlDiscoveryCache(NewGomega(Fail))
 		_, err = utils.Run(exec.Command("make", "deploy", "IMG="+managerImage))
 		Expect(err).NotTo(HaveOccurred())
 		waitManagerReady(managerImage)
