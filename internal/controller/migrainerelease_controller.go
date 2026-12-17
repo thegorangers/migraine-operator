@@ -78,12 +78,11 @@ type MigraineReleaseReconciler struct {
 // +kubebuilder:rbac:groups=migraine.gorangers.dev,resources=migrainereleases/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // Archived migration catalogues are ConfigMaps the controller owns, so it
-// needs create and delete on them. This widens the operator's surface: the
-// ClusterRole grants those verbs on ConfigMaps in every namespace, and RBAC
-// offers no way to narrow create to a name pattern.
+// needs create and delete on them. RBAC offers no way to narrow create to a
+// name pattern; the namespaced installation component confines these verbs
+// to the configured watch namespaces.
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile moves the cluster state toward the desired state defined by the MigraineRelease resource.

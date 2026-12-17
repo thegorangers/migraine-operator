@@ -1,0 +1,20 @@
+# Binds the generated operator-namespace Role (Role/manager-role in
+# namespace: system) so the embedded webhook cert lifecycle can read and
+# update the webhook-server-cert Secret only in the operator's namespace.
+# Working reconciliation never reads Secrets (DSN is passed via SecretKeyRef
+# to the migration container), so no working Role grants Secret access.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: migraine-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: manager-cert-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: manager-role
+subjects:
+- kind: ServiceAccount
+  name: controller-manager
+  namespace: system

@@ -104,11 +104,11 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
-	go build -o bin/manager cmd/main.go
+	go build -o bin/manager ./cmd/
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+	go run ./cmd/
 
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
@@ -152,6 +152,80 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 .PHONY: undeploy
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -
+
+# Namespaces to watch for the namespaced installation mode.
+WATCH_NAMESPACES ?=
+
+.PHONY: deploy-namespaced
+deploy-namespaced: manifests kustomize ## Deploy controller scoped to comma-separated WATCH_NAMESPACES (least-privilege namespaced RBAC).
+	@test -n "$(WATCH_NAMESPACES)" || { \
+		echo "WATCH_NAMESPACES is required (e.g. make deploy-namespaced WATCH_NAMESPACES=app,team-a); use 'make deploy' for cluster-wide." >&2; \
+		exit 1; \
+	}
+	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	repo_rel=$$(realpath --relative-to="$$tmp" "$(CURDIR)"); \
+	mkdir -p "$$tmp/operator"; \
+	{ \
+		echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
+		echo "kind: Kustomization"; \
+		echo "namespace: migraine-operator-system"; \
+		echo "namePrefix: migraine-operator-"; \
+		echo "resources:"; \
+		for r in crd rbac manager webhook; do echo "  - ../$$repo_rel/config/$$r"; done; \
+		echo "  - ../$$repo_rel/config/default/metrics_service.yaml"; \
+		echo "components:"; \
+		echo "  - ../$$repo_rel/config/components/namespaced"; \
+		echo "patches:"; \
+		for p in manager_metrics_patch.yaml manager_webhook_patch.yaml; do \
+			echo "  - path: ../$$repo_rel/config/default/$$p"; \
+			echo "    target:"; \
+			echo "      kind: Deployment"; \
+			echo "      name: controller-manager"; \
+		done; \
+		echo "  - patch: |-"; \
+		echo "      apiVersion: apps/v1"; \
+		echo "      kind: Deployment"; \
+		echo "      metadata:"; \
+		echo "        name: controller-manager"; \
+		echo "      spec:"; \
+		echo "        template:"; \
+		echo "          spec:"; \
+		echo "            containers:"; \
+		echo "              - name: manager"; \
+		echo "                env:"; \
+		echo "                  - name: WATCH_NAMESPACES"; \
+		echo "                    value: \"$(WATCH_NAMESPACES)\""; \
+		echo "    target:"; \
+		echo "      kind: Deployment"; \
+		echo "      name: controller-manager"; \
+	} > "$$tmp/operator/kustomization.yaml"; \
+	"$(KUSTOMIZE)" build --load-restrictor=LoadRestrictionsNone "$$tmp/operator" | "$(KUBECTL)" apply -f -; \
+	for ns in $$(echo "$(WATCH_NAMESPACES)" | tr ', ' ' '); do \
+		test -n "$$ns" || continue; \
+		mkdir -p "$$tmp/ns-$$ns"; \
+		{ \
+			echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
+			echo "kind: Kustomization"; \
+			echo "namespace: $$ns"; \
+			echo "namePrefix: migraine-operator-"; \
+			echo "resources:"; \
+			echo "  - ../$$repo_rel/config/components/namespaced/role.yaml"; \
+			echo "  - ../$$repo_rel/config/components/namespaced/role_binding.yaml"; \
+			echo "patches:"; \
+			echo "  - target:"; \
+			echo "      kind: RoleBinding"; \
+			echo "      name: manager-working-rolebinding"; \
+			echo "    patch: |-"; \
+			echo "      - op: replace"; \
+			echo "        path: /subjects/0/namespace"; \
+			echo "        value: migraine-operator-system"; \
+			echo "      - op: replace"; \
+			echo "        path: /subjects/0/name"; \
+			echo "        value: migraine-operator-controller-manager"; \
+		} > "$$tmp/ns-$$ns/kustomization.yaml"; \
+		"$(KUSTOMIZE)" build --load-restrictor=LoadRestrictionsNone "$$tmp/ns-$$ns" | "$(KUBECTL)" apply -f -; \
+	done
 
 ##@ Dependencies
 

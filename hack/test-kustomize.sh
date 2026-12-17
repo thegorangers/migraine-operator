@@ -33,4 +33,47 @@ echo "$ha" | grep -q "minAvailable: 1"           || fail "HA missing 'minAvailab
 echo "$ha" | grep -q "maxSurge: 1"               || fail "HA dropped RollingUpdate strategy"
 echo "$ha" | grep -q "podAntiAffinity"           || fail "HA missing podAntiAffinity"
 
+# Extract the manager ClusterRole document without an upstream grep -q pipeline
+# (which would trip pipefail via SIGPIPE).
+manager_clusterrole() {
+  awk '
+    /^kind: ClusterRole$/ { buf = ""; in_cr = 1 }
+    in_cr { buf = buf $0 "\n" }
+    /^---$/ {
+      if (in_cr && index(buf, "  name: migraine-operator-manager-role\n") > 0) { printf "%s", buf; exit }
+      in_cr = 0
+    }'
+}
+
+# Base cluster-wide mode keeps working rights in the ClusterRole and scopes
+# Secret access to the operator namespace via the generated cert Role.
+base_cr=$(echo "$base" | manager_clusterrole)
+echo "$base_cr" | grep -q "migrainereleases" \
+  || fail "base ClusterRole lost cluster-wide working rights"
+echo "$base" | grep -q "migraine-operator-manager-cert-rolebinding" \
+  || fail "base missing operator-namespace webhook cert RoleBinding"
+
+# Namespaced component: the ClusterRole keeps only CRD + webhook configuration
+# rules (so its ClusterRoleBinding grants no working rights), while working
+# Roles stay namespace-scoped without Secret access.
+ns_render=$("$bin_kustomize" build --load-restrictor=LoadRestrictionsNone hack/testdata/with-namespaced)
+ns_watched=$("$bin_kustomize" build --load-restrictor=LoadRestrictionsNone hack/testdata/with-namespaced/watched)
+
+cr_block=$(echo "$ns_render" | manager_clusterrole)
+[[ -n "$cr_block" ]] || fail "namespaced render missing manager ClusterRole"
+for forbidden in "migraine.gorangers.dev" "batch" "configmaps" "pods" "events" "secrets"; do
+  if echo "$cr_block" | grep -q "$forbidden"; then
+    fail "namespaced ClusterRole still grants working-resource rule: $forbidden"
+  fi
+done
+echo "$cr_block" | grep -q "customresourcedefinitions"          || fail "namespaced ClusterRole lost CRD rule"
+echo "$cr_block" | grep -q "validatingwebhookconfigurations"     || fail "namespaced ClusterRole lost webhook rule"
+echo "$ns_render" | grep -qF -- "--watch-namespaces=\$(WATCH_NAMESPACES)" || fail "manager missing --watch-namespaces arg"
+
+echo "$ns_watched" | grep -q "^  namespace: team-a$"            || fail "watched Role missing namespace team-a"
+echo "$ns_watched" | grep -q "migraine.gorangers.dev"           || fail "watched Role missing working rules"
+if echo "$ns_watched" | grep -q "secrets"; then
+  fail "watched working Role must not grant Secret access"
+fi
+
 echo "kustomize render: OK"
