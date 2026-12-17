@@ -197,7 +197,16 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			ObservedJobUID:      types.UID("job-uid-full"),
 			MigrationsHash:      "sha256:0123456789abcdef",
 			CurrentMigrationTag: "2026-12-17-001",
-			ArchiveError:        "archive ConfigMap name exceeds 63 characters",
+			Attempt: &v1alpha1.MigrationAttemptStatus{
+				Tag:            "v2.3.3",
+				MigrationTag:   "2026-12-17-001",
+				MigrationsHash: "sha256:0123456789abcdef",
+				DeployID:       "pipe-9-job-1",
+				MigraineImage:  "ghcr.io/thegorangers/migraine:1.0.0",
+				JobName:        "full-migrate-deadbeef",
+				JobUID:         types.UID("job-uid-full"),
+			},
+			ArchiveError: "archive ConfigMap name exceeds 63 characters",
 		},
 	}
 
@@ -254,6 +263,19 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 		spec.JobResources = src.Spec.JobResources.DeepCopy()
 		spec.JobActiveDeadlineSeconds = src.Spec.JobActiveDeadlineSeconds
 		spec.CatalogueTTLSeconds = src.Spec.CatalogueTTLSeconds
+		var attempt *v1beta1.MigrationAttemptStatus
+		if src.Status.Attempt != nil {
+			a := src.Status.Attempt
+			attempt = &v1beta1.MigrationAttemptStatus{
+				Tag:            a.Tag,
+				MigrationTag:   a.MigrationTag,
+				MigrationsHash: a.MigrationsHash,
+				DeployID:       a.DeployID,
+				MigraineImage:  a.MigraineImage,
+				JobName:        a.JobName,
+				JobUID:         a.JobUID,
+			}
+		}
 		return &v1beta1.MigraineRelease{
 			ObjectMeta: src.ObjectMeta,
 			Spec:       spec,
@@ -266,6 +288,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 				ObservedJobUID:      src.Status.ObservedJobUID,
 				MigrationsHash:      src.Status.MigrationsHash,
 				CurrentMigrationTag: src.Status.CurrentMigrationTag,
+				Attempt:             attempt,
 				ArchiveError:        src.Status.ArchiveError,
 			},
 		}
@@ -404,6 +427,13 @@ func assertIndependentPointersAndSlices(t *testing.T, src *v1alpha1.MigraineRele
 		dst.Status.Conditions[0].Reason = "Mutated"
 		assert.Equal(t, orig, src.Status.Conditions[0].Reason, "Conditions slice aliased")
 	}
+	if src.Status.Attempt != nil {
+		require.NotNil(t, dst.Status.Attempt)
+		assert.NotSame(t, src.Status.Attempt, dst.Status.Attempt, "Status.Attempt pointer aliased")
+		orig := src.Status.Attempt.Tag
+		dst.Status.Attempt.Tag = "mutated-tag"
+		assert.Equal(t, orig, src.Status.Attempt.Tag, "Status.Attempt value aliased")
+	}
 }
 
 func assertIndependentAlphaPointers(t *testing.T, src *v1beta1.MigraineRelease, dst *v1alpha1.MigraineRelease) {
@@ -498,5 +528,12 @@ func assertIndependentAlphaPointers(t *testing.T, src *v1beta1.MigraineRelease, 
 		orig := src.Status.Conditions[0].Reason
 		dst.Status.Conditions[0].Reason = "Mutated"
 		assert.Equal(t, orig, src.Status.Conditions[0].Reason, "Conditions slice aliased on ConvertFrom")
+	}
+	if src.Status.Attempt != nil {
+		require.NotNil(t, dst.Status.Attempt)
+		assert.NotSame(t, src.Status.Attempt, dst.Status.Attempt, "Status.Attempt pointer aliased on ConvertFrom")
+		orig := src.Status.Attempt.Tag
+		dst.Status.Attempt.Tag = "mutated-tag"
+		assert.Equal(t, orig, src.Status.Attempt.Tag, "Status.Attempt value aliased on ConvertFrom")
 	}
 }

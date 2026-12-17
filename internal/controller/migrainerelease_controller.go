@@ -226,16 +226,23 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 				log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
 				return ctrl.Result{}, nil
 			}
+			var lastJobName string
+			var lastJobUID types.UID
+			if lastAttempt := observedAttempt(&release.Status); lastAttempt != nil {
+				lastJobName, lastJobUID = lastAttempt.JobName, lastAttempt.JobUID
+			}
 			log.Info("Last migration Job is gone or replaced — re-creating",
-				"jobName", release.Status.JobName, "uid", release.Status.ObservedJobUID)
+				"jobName", lastJobName, "uid", lastJobUID)
 			recoveryCounter.WithLabelValues(release.Namespace, release.Name).Inc()
 			// Fall through to reconcileNewTag.
 		}
 	}
 
-	// 6. Job running: check its status.
-	if release.Status.Phase == migrainev1alpha1.PhaseRunning && release.Status.JobName != "" {
-		return r.reconcileRunningJob(ctx, &release, tag, migrationsHash, migrationTag)
+	// 6. Job running: check its status against the immutable attempt snapshot,
+	// never against desired inputs that may have changed while it ran.
+	attempt := observedAttempt(&release.Status)
+	if release.Status.Phase == migrainev1alpha1.PhaseRunning && attempt != nil {
+		return r.reconcileRunningJob(ctx, &release, attempt, tag, migrationsHash, migrationTag, deployId)
 	}
 
 	// 7. Tag changed or first run: create a new migration Job.
@@ -245,19 +252,30 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
+	attempt *migrainev1alpha1.MigrationAttemptStatus,
 	tag string,
 	migrationsHash string,
 	migrationTag string,
+	deployId string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
+	// A release upgraded mid-flight has only legacy JobName/UID. Backfill its
+	// snapshot once from the resolved inputs and persist it below; an existing
+	// snapshot is complete even where fields such as MigrationTag are empty.
+	if release.Status.Attempt == nil {
+		attempt = attemptWithResolvedInputs(
+			attempt, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage,
+		)
+	}
+
 	var job batchv1.Job
 	if err := r.Get(ctx, types.NamespacedName{
-		Name:      release.Status.JobName,
+		Name:      attempt.JobName,
 		Namespace: release.Namespace,
 	}, &job); err != nil {
 		if apierrors.IsNotFound(err) {
-			log.Info("Job not found, will re-create", "job", release.Status.JobName)
+			log.Info("Job not found, will re-create", "job", attempt.JobName)
 			// deployId is only needed for fresh-deploy cases; a Running release whose Job
 			// disappeared already locked in its Job name — just re-resolve.
 			deployId, _ := resolveDeployID(ctx, r.Client, release)
@@ -269,25 +287,40 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 
 	// Check if the Job completed successfully.
 	if isJobComplete(&job) {
-		log.Info("Migration Job succeeded", "job", job.Name, "tag", tag)
+		desiredChanged := !attemptMatchesDesired(
+			attempt, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage,
+		)
+		log.Info("Migration Job succeeded", "job", job.Name, "tag", attempt.Tag)
 		r.Recorder.Eventf(release, nil, "Normal", "MigrationApplied", "Reconcile",
-			"Migration Job %s completed successfully for tag %s", job.Name, tag)
+			"Migration Job %s completed successfully for tag %s", job.Name, attempt.Tag)
 
 		recordMigrationFinished(release.Namespace, release.Name, resultSucceeded, &job)
-		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseApplied)
+		nextPhase := migrainev1alpha1.PhaseApplied
+		requeue := ctrl.Result{}
+		condition := metav1.Condition{
+			Type:               migrainev1alpha1.ConditionReady,
+			Status:             metav1.ConditionTrue,
+			Reason:             migrainev1alpha1.ReasonMigrationsApplied,
+			Message:            "Migrations applied for tag " + attempt.Tag,
+			ObservedGeneration: release.Generation,
+		}
+		if desiredChanged {
+			nextPhase = migrainev1alpha1.PhasePending
+			requeue = ctrl.Result{RequeueAfter: requeueInterval}
+			condition.Status = metav1.ConditionFalse
+			condition.Reason = migrainev1alpha1.ReasonMigrationQueued
+			condition.Message = "Migration Job " + job.Name + " applied tag " + attempt.Tag +
+				"; desired changes are queued"
+		}
+		recordPhase(release.Namespace, release.Name, nextPhase)
 
-		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
-			s.Phase = migrainev1alpha1.PhaseApplied
-			s.CurrentTag = tag
-			s.MigrationsHash = migrationsHash
-			s.CurrentMigrationTag = migrationTag
-			setCondition(s, metav1.Condition{
-				Type:               migrainev1alpha1.ConditionReady,
-				Status:             metav1.ConditionTrue,
-				Reason:             migrainev1alpha1.ReasonMigrationsApplied,
-				Message:            "Migrations applied for tag " + tag,
-				ObservedGeneration: release.Generation,
-			})
+		return requeue, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			s.Phase = nextPhase
+			s.Attempt = attempt.DeepCopy()
+			s.CurrentTag = attempt.Tag
+			s.MigrationsHash = attempt.MigrationsHash
+			s.CurrentMigrationTag = attempt.MigrationTag
+			setCondition(s, condition)
 		})
 	}
 
@@ -302,8 +335,9 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhaseFailed
-			s.CurrentTag = tag
-			s.MigrationsHash = migrationsHash
+			s.Attempt = attempt.DeepCopy()
+			s.CurrentTag = attempt.Tag
+			s.MigrationsHash = attempt.MigrationsHash
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
@@ -328,6 +362,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// on a tick, and nothing else produces one while a migration runs.
 	log.Info("Migration Job still running, requeueing", "job", job.Name, "reason", reason)
 	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		s.Attempt = attempt.DeepCopy()
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,
@@ -451,6 +486,7 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 		s.Phase = migrainev1alpha1.PhaseRunning
 		s.JobName = job.Name
 		s.ObservedJobUID = job.UID
+		s.Attempt = newAttempt(job, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage)
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
 			Status:             metav1.ConditionFalse,
@@ -522,19 +558,21 @@ func (r *MigraineReleaseReconciler) recordedJobAlive(
 	return job != nil, err
 }
 
-// recordedJob returns the Job named in Status, or nil when it is gone. It is
-// the shared definition of "gone" behind recordedJobAlive and the deletion
-// hold: not found, or found under a different UID.
+// recordedJob returns the Job named in Status (via status.attempt, falling
+// back to legacy JobName/ObservedJobUID), or nil when it is gone. It is the
+// shared definition of "gone" behind recordedJobAlive and the deletion hold:
+// not found, or found under a different UID.
 func (r *MigraineReleaseReconciler) recordedJob(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 ) (*batchv1.Job, error) {
-	if release.Status.JobName == "" {
+	attempt := observedAttempt(&release.Status)
+	if attempt == nil || attempt.JobName == "" {
 		return nil, nil
 	}
 	var job batchv1.Job
 	err := r.Get(ctx, types.NamespacedName{
-		Name:      release.Status.JobName,
+		Name:      attempt.JobName,
 		Namespace: release.Namespace,
 	}, &job)
 	if apierrors.IsNotFound(err) {
@@ -546,7 +584,7 @@ func (r *MigraineReleaseReconciler) recordedJob(
 	// UID mismatch means a third party deleted+recreated the Job; treat
 	// as gone. Only check when we recorded a UID (v0.10.0+); older
 	// releases without ObservedJobUID get name-only matching.
-	if release.Status.ObservedJobUID != "" && job.UID != release.Status.ObservedJobUID {
+	if attempt.JobUID != "" && job.UID != attempt.JobUID {
 		return nil, nil
 	}
 

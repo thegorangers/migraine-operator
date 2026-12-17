@@ -36,12 +36,16 @@ func (r *MigraineReleaseReconciler) reconcileDeletion(
 	}
 
 	if hold, reason := r.deletionHold(ctx, release); hold {
+		jobName := ""
+		if attempt := observedAttempt(&release.Status); attempt != nil {
+			jobName = attempt.JobName
+		}
 		log.Info("Deletion is waiting for the migration to finish",
-			"job", release.Status.JobName, "reason", reason)
+			"job", jobName, "reason", reason)
 		r.Recorder.Eventf(release, nil, "Normal", "DeletionPending", "Reconcile",
 			"Deletion is waiting for migration Job %s to reach a terminal state. "+
 				"Annotate with %s=true to release the hold.",
-			release.Status.JobName, forceDeleteAnnotation)
+			jobName, forceDeleteAnnotation)
 
 		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			setCondition(s, metav1.Condition{
@@ -92,8 +96,12 @@ func (r *MigraineReleaseReconciler) deletionHold(
 	if err != nil {
 		// Err on the side of protection — an API blip must not become a
 		// green light to cascade-delete a running migration.
+		jobName := ""
+		if attempt := observedAttempt(&release.Status); attempt != nil {
+			jobName = attempt.JobName
+		}
 		return true, "Cannot determine whether migration Job " +
-			release.Status.JobName + " is still running: " + err.Error()
+			jobName + " is still running: " + err.Error()
 	}
 	if job == nil {
 		return false, ""

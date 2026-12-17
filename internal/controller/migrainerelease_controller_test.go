@@ -10,6 +10,7 @@ import (
 	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -1277,4 +1278,260 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	}, &updated))
 	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
 	assert.Equal(t, newJobName, updated.Status.JobName)
+}
+
+// TestRunningJobCompletionUsesAttemptNotChangedDesired verifies that when the
+// tag, migration catalogue hash, and migrationTag change while a Job is
+// running, completing that Job records the immutable Attempt inputs rather
+// than the new desired state.
+func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
+		Data:       map[string]string{"migrations.tar.b64": "djEK"},
+	}
+	hashV1 := hashConfigMapData(migrationsCM.Data)
+
+	release := newTestRelease()
+	release.Spec.Source = migrav1alpha1.SourceSpec{
+		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+	}
+	release.Spec.Tag = "v1.0.0"
+
+	r, cl := newReconciler(release, migrationsCM)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.NotNil(t, updated.Status.Attempt, "Job creation must record status.attempt")
+	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
+	assert.Equal(t, hashV1, updated.Status.Attempt.MigrationsHash)
+	assert.Equal(t, updated.Status.JobName, updated.Status.Attempt.JobName)
+	assert.Equal(t, updated.Status.ObservedJobUID, updated.Status.Attempt.JobUID)
+
+	// CI moves desired forward while the v1.0.0 Job is still running.
+	migrationsCM.Data["migrations.tar.b64"] = "djIK"
+	hashV2 := hashConfigMapData(migrationsCM.Data)
+	require.NotEqual(t, hashV1, hashV2)
+	require.NoError(t, cl.Update(ctx, migrationsCM))
+	updated.Spec.Tag = "v2.0.0"
+	require.NoError(t, cl.Update(ctx, &updated))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1, "desired change while Running must not start a second Job")
+
+	job := &jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, job))
+
+	res, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter, "changed desired after old Job completion must requeue")
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "CurrentTag must record the attempt tag, not new desired")
+	assert.Equal(t, hashV1, updated.Status.MigrationsHash, "MigrationsHash must record the attempt hash, not new desired")
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
+
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1, "new desired Job must wait until the next reconcile after terminal")
+}
+
+// TestChangedDesiredStartsAfterOldJobSuccess verifies serial execution: a
+// desired tag change during a running Job starts only after the old Job
+// succeeds and the terminal outcome has been recorded.
+func TestChangedDesiredStartsAfterOldJobSuccess(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Tag = "v1.0.0"
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	oldJobName := updated.Status.JobName
+
+	updated.Spec.Tag = "v2.0.0"
+	require.NoError(t, cl.Update(ctx, &updated))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1, "old Job must finish before a new desired Job starts")
+
+	oldJob := jobs.Items[0]
+	oldJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &oldJob))
+
+	res, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	assert.Positive(t, res.RequeueAfter)
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationQueued, cond.Reason)
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 2, "next reconcile must create the new desired Job")
+	var newJob *batchv1.Job
+	for i := range jobs.Items {
+		if jobs.Items[i].Name != oldJobName {
+			newJob = &jobs.Items[i]
+		}
+	}
+	require.NotNil(t, newJob)
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, newJob.Name, updated.Status.JobName)
+	assert.Equal(t, newJob.UID, updated.Status.ObservedJobUID)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
+	assert.Equal(t, newJob.Name, updated.Status.Attempt.JobName)
+	assert.Equal(t, "registry.example.com/my-service:v2.0.0", newJob.Spec.Template.Spec.InitContainers[0].Image)
+}
+
+// TestChangedDesiredStartsAfterOldJobFailure verifies that a failed old Job
+// does not block a changed desired tag from starting on the next reconcile.
+func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Tag = "v1.0.0"
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	oldJobName := updated.Status.JobName
+
+	updated.Spec.Tag = "v2.0.0"
+	require.NoError(t, cl.Update(ctx, &updated))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+
+	oldJob := jobs.Items[0]
+	oldJob.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &oldJob))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "failed old attempt must not be attributed to v2.0.0")
+
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1, "new desired Job must not be created in the same reconcile as old Job failure")
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 2)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.NotEqual(t, oldJobName, updated.Status.JobName)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "CurrentTag remains the last recorded attempt until v2 succeeds")
+}
+
+// TestOldJobSuccessDoesNotMarkNewTagApplied pins that completing an old Job
+// can never make the changed desired tag look Applied.
+func TestOldJobSuccessDoesNotMarkNewTagApplied(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Tag = "v1.0.0"
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	updated.Spec.Tag = "v2.0.0"
+	require.NoError(t, cl.Update(ctx, &updated))
+
+	var job batchv1.Job
+	require.NoError(t, cl.Get(ctx, types.NamespacedName{
+		Name: updated.Status.JobName, Namespace: updated.Namespace,
+	}, &job))
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.NotEqual(t, "v2.0.0", updated.Status.CurrentTag)
+	assert.NotEqual(t, migrav1alpha1.PhaseApplied, updated.Status.Phase,
+		"release must not look Applied for v2.0.0 after only v1.0.0 succeeded")
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionFalse, cond.Status)
+	assert.NotEqual(t, migrav1alpha1.ReasonMigrationsApplied, cond.Reason)
+}
+
+// TestRunningDesiredChangeDoesNotDeleteJob ensures a desired-state edit while
+// a migration is in flight leaves the active Job running and untouched.
+func TestRunningDesiredChangeDoesNotDeleteJob(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Tag = "v1.0.0"
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	jobKey := types.NamespacedName{Name: updated.Status.JobName, Namespace: updated.Namespace}
+
+	var before batchv1.Job
+	require.NoError(t, cl.Get(ctx, jobKey, &before))
+
+	updated.Spec.Tag = "v2.0.0"
+	require.NoError(t, cl.Update(ctx, &updated))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var after batchv1.Job
+	require.NoError(t, cl.Get(ctx, jobKey, &after), "active migration Job must not be deleted on desired change")
+	assert.Equal(t, before.UID, after.UID)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1, "no replacement Job may run concurrently with the active Job")
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, jobKey.Name, updated.Status.JobName)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag)
 }

@@ -327,6 +327,31 @@ spec:
                   release stayed green. A person looking at the object should be able to
                   see that the history a future rollback depends on is not being written.
                 type: string
+              attempt:
+                description: |-
+                  attempt is the immutable input snapshot of the currently running or
+                  most recently observed migration Job. JobName and ObservedJobUID mirror
+                  the active attempt's JobName and JobUID for upgrade compatibility.
+                properties:
+                  deployId:
+                    type: string
+                  jobName:
+                    type: string
+                  jobUID:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    type: string
+                  migraineImage:
+                    type: string
+                  migrationTag:
+                    type: string
+                  migrationsHash:
+                    type: string
+                  tag:
+                    type: string
+                type: object
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.
@@ -745,6 +770,31 @@ spec:
                   release stayed green. A person looking at the object should be able to
                   see that the history a future rollback depends on is not being written.
                 type: string
+              attempt:
+                description: |-
+                  attempt is the immutable input snapshot of the currently running or
+                  most recently observed migration Job. JobName and ObservedJobUID mirror
+                  the active attempt's JobName and JobUID for upgrade compatibility.
+                properties:
+                  deployId:
+                    type: string
+                  jobName:
+                    type: string
+                  jobUID:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    type: string
+                  migraineImage:
+                    type: string
+                  migrationTag:
+                    type: string
+                  migrationsHash:
+                    type: string
+                  tag:
+                    type: string
+                type: object
               conditions:
                 description: conditions represent the current state of the MigraineRelease
                   resource.

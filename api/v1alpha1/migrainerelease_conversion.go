@@ -85,6 +85,7 @@ func convertStatusToV1Beta1(src MigraineReleaseStatus) v1beta1.MigraineReleaseSt
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
+		Attempt:             convertAttemptToV1Beta1(src.Attempt),
 		ArchiveError:        src.ArchiveError,
 	}
 }
@@ -99,7 +100,38 @@ func convertStatusFromV1Beta1(src v1beta1.MigraineReleaseStatus) MigraineRelease
 		ObservedJobUID:      src.ObservedJobUID,
 		MigrationsHash:      src.MigrationsHash,
 		CurrentMigrationTag: src.CurrentMigrationTag,
+		Attempt:             convertAttemptFromV1Beta1(src.Attempt),
 		ArchiveError:        src.ArchiveError,
+	}
+}
+
+func convertAttemptToV1Beta1(src *MigrationAttemptStatus) *v1beta1.MigrationAttemptStatus {
+	if src == nil {
+		return nil
+	}
+	return &v1beta1.MigrationAttemptStatus{
+		Tag:            src.Tag,
+		MigrationTag:   src.MigrationTag,
+		MigrationsHash: src.MigrationsHash,
+		DeployID:       src.DeployID,
+		MigraineImage:  src.MigraineImage,
+		JobName:        src.JobName,
+		JobUID:         src.JobUID,
+	}
+}
+
+func convertAttemptFromV1Beta1(src *v1beta1.MigrationAttemptStatus) *MigrationAttemptStatus {
+	if src == nil {
+		return nil
+	}
+	return &MigrationAttemptStatus{
+		Tag:            src.Tag,
+		MigrationTag:   src.MigrationTag,
+		MigrationsHash: src.MigrationsHash,
+		DeployID:       src.DeployID,
+		MigraineImage:  src.MigraineImage,
+		JobName:        src.JobName,
+		JobUID:         src.JobUID,
 	}
 }
 
