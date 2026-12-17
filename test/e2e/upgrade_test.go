@@ -60,10 +60,9 @@ type releaseSnapshot struct {
 // in-flight migration Job running until the new v1 controller observes it.
 var _ = Describe("Upgrade from v1.6.0", Ordered, func() {
 	var (
-		workDir      string
-		alphaBefore  releaseSnapshot
-		betaBefore   releaseSnapshot
-		failedBefore releaseSnapshot
+		workDir     string
+		alphaBefore releaseSnapshot
+		betaBefore  releaseSnapshot
 	)
 
 	BeforeAll(func() {
@@ -326,36 +325,41 @@ spec:
 			g.Expect(out).NotTo(BeEmpty())
 		}, 60*time.Second, 2*time.Second).Should(Succeed())
 
-		// Let upgrade-failed apply once so v1.6.0 records CurrentTag and the
-		// catalogue hash, then switch its image to the failing fixture. With
-		// unchanged tag/hash v1.6.0 settles into Failed instead of hot-looping.
+		// Let upgrade-failed apply v0.0.1 first so CurrentTag is recorded, then
+		// move to v0.0.2 with the failing image (v1.6.0 ignores image-only edits
+		// in its Applied no-op check). The candidate will replace the terminal
+		// legacy Job once, record Attempt for v0.0.2, and hold in Failed.
 		Eventually(func(g Gomega) {
-			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.phase}")).To(Equal("Applied"))
+			out, err := utils.Run(exec.Command("kubectl", "get", "jobs", "-n", namespace,
+				"-l", "migraine.gorangers.dev/release=upgrade-failed",
+				"-o", "jsonpath={.items[0].status.succeeded}"))
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(out).To(Equal("1"))
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
-		_, err := utils.Run(exec.Command("kubectl", "patch", "migrainerelease", "upgrade-failed",
-			"-n", namespace, "--type=merge", "-p",
-			fmt.Sprintf(`{"spec":{"migraineImage":%q}}`, upgradeFailImage)))
+		initialFailedJob, err := utils.Run(exec.Command("kubectl", "get", "jobs", "-n", namespace,
+			"-l", "migraine.gorangers.dev/release=upgrade-failed", "-o", "jsonpath={.items[0].metadata.name}"))
 		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() error {
+			_, patchErr := utils.Run(exec.Command("kubectl", "patch", "migrainerelease", "upgrade-failed",
+				"-n", namespace, "--type=merge", "-p",
+				fmt.Sprintf(`{"spec":{"tag":"v0.0.2","migraineImage":%q}}`, upgradeFailImage)))
+			return patchErr
+		}, 60*time.Second, 2*time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {
 			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.phase}")).To(Equal("Failed"))
 			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed",
 				`{.status.conditions[?(@.type=="Ready")].reason}`)).To(Equal("MigrationFailed"))
-			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.jobName}")).NotTo(BeEmpty())
+			g.Expect(jsonpath(g, "migrainerelease", "upgrade-failed", "{.status.jobName}")).NotTo(Equal(initialFailedJob))
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		alphaBefore = captureRelease(NewGomega(Fail), "upgrade-alpha", "v1alpha1")
 		betaBefore = captureRelease(NewGomega(Fail), "upgrade-beta", "v1beta1")
-		failedBefore = captureRelease(NewGomega(Fail), "upgrade-failed", "v1alpha1")
-
-		Expect(failedBefore.UID).NotTo(BeEmpty())
-		Expect(failedBefore.Generation).To(BeNumerically(">", 1), "image patch must have bumped generation")
-		Expect(failedBefore.Finalizers).To(ContainElement(migrationFinalizer))
-		Expect(failedBefore.Status["phase"]).To(Equal("Failed"))
-		Expect(failedBefore.Status["currentTag"]).To(Equal("v0.0.1"))
-		Expect(failedBefore.JobName).NotTo(BeEmpty())
-		Expect(failedBefore.JobUID).NotTo(BeEmpty())
-		Expect(failedBefore.JobOwnerGV).To(Equal("migraine.gorangers.dev/v1alpha1"))
-		Expect(failedBefore.Status["conditions"]).NotTo(BeEmpty(), "failed legacy resource must carry conditions")
+		failedLegacy := captureRelease(NewGomega(Fail), "upgrade-failed", "v1alpha1")
+		Expect(failedLegacy.UID).NotTo(BeEmpty())
+		// v1.6.0 records the attempted tag in CurrentTag even on failure;
+		// the v1 controller must preserve that stored status across the switch.
+		Expect(failedLegacy.Status["currentTag"]).To(Equal("v0.0.2"))
+		Expect(failedLegacy.JobOwnerGV).To(Equal("migraine.gorangers.dev/v1alpha1"))
 
 		Expect(alphaBefore.UID).NotTo(BeEmpty())
 		Expect(alphaBefore.Finalizers).To(ContainElement(migrationFinalizer))
@@ -421,21 +425,30 @@ spec:
 			Expect(jsonpath(NewGomega(Fail), "job", appliedBeta.JobName, "{.status.succeeded}")).To(Equal("1"))
 		}
 
-		By("verifying legacy failed status survives the storage switch across served versions")
+		By("verifying failed status and conditions survive the storage switch across served versions")
+		var failedBefore releaseSnapshot
+		Eventually(func(g Gomega) {
+			settled := captureRelease(g, "upgrade-failed", "v1")
+			g.Expect(settled.UID).To(Equal(failedLegacy.UID))
+			g.Expect(settled.Generation).To(BeNumerically(">", 1), "tag patch must have bumped generation")
+			g.Expect(settled.Spec["tag"]).To(Equal("v0.0.2"))
+			g.Expect(settled.Status["phase"]).To(Equal("Failed"))
+			g.Expect(settled.Status["currentTag"]).To(Equal("v0.0.2"), "candidate must preserve stored currentTag")
+			g.Expect(settled.Status["attempt"]).NotTo(BeNil(), "candidate must record Attempt for the settled failed run")
+			g.Expect(settled.JobName).NotTo(Equal(initialFailedJob))
+			g.Expect(settled.Status["conditions"]).NotTo(BeEmpty())
+			failedBefore = settled
+		}, 90*time.Second, 2*time.Second).Should(Succeed())
 		for _, apiVersion := range []string{"v1", "v1alpha1", "v1beta1"} {
 			Eventually(func(g Gomega) {
 				after := captureRelease(g, "upgrade-failed", apiVersion)
 				g.Expect(after.UID).To(Equal(failedBefore.UID), "failed UID changed via %s", apiVersion)
 				g.Expect(after.Finalizers).To(ContainElement(migrationFinalizer))
 				g.Expect(after.Spec).To(Equal(failedBefore.Spec), "failed spec lost via %s", apiVersion)
-				g.Expect(after.Status["phase"]).To(Equal("Failed"), "failed phase lost via %s", apiVersion)
-				g.Expect(after.Status["currentTag"]).To(Equal("v0.0.1"))
-				g.Expect(after.JobName).To(Equal(failedBefore.JobName), "legacy jobName lost via %s", apiVersion)
-				g.Expect(after.JobUID).To(Equal(failedBefore.JobUID), "legacy observedJobUID lost via %s", apiVersion)
-				// Compare the full pre-retry status and Conditions before any Job
-				// deletion/retry can mask a conversion loss. The conversion webhook
-				// deep-copies metav1.Condition verbatim, so no fields (including
-				// lastTransitionTime and observedGeneration) are ignored.
+				g.Expect(after.JobName).To(Equal(failedBefore.JobName), "jobName lost via %s", apiVersion)
+				g.Expect(after.JobUID).To(Equal(failedBefore.JobUID), "observedJobUID lost via %s", apiVersion)
+				// Compare full status and Conditions before deleting the failed
+				// Job so the recovery retry below cannot mask a conversion loss.
 				g.Expect(equality.Semantic.DeepEqual(failedBefore.Status["conditions"], after.Status["conditions"])).To(
 					BeTrue(), "failed conditions lost or mutated via %s: before=%v after=%v",
 					apiVersion, failedBefore.Status["conditions"], after.Status["conditions"])
@@ -456,8 +469,9 @@ spec:
 			g.Expect(recovered.JobUID).NotTo(Equal(failedBefore.JobUID), "expected a fresh Job after deleting the failed one")
 			attempt, ok := recovered.Status["attempt"].(map[string]any)
 			g.Expect(ok).To(BeTrue(), "recovered run must populate status.attempt")
-			g.Expect(attempt["tag"]).To(Equal("v0.0.1"))
+			g.Expect(attempt["tag"]).To(Equal("v0.0.2"))
 			g.Expect(attempt["migraineImage"]).To(Equal(upgradeFailImage))
+			g.Expect(recovered.Status["currentTag"]).To(Equal("v0.0.2"))
 			g.Expect(attempt["jobName"]).To(Equal(recovered.JobName))
 			g.Expect(attempt["jobUID"]).To(Equal(recovered.JobUID))
 			g.Expect(recovered.Status["phase"]).To(Equal("Failed"))
