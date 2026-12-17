@@ -61,7 +61,8 @@ func validateCatalogueTarEntry(hdr *tar.Header) error {
 	}
 
 	switch hdr.Typeflag {
-	case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+	// tar.Reader normalizes the legacy TypeRegA ('\x00') to TypeReg on read.
+	case tar.TypeDir, tar.TypeReg:
 		return nil
 	default:
 		return fmt.Errorf("catalogue archive entry %q has unsupported type %d", name, hdr.Typeflag)

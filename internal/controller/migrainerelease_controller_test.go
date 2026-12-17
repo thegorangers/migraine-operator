@@ -2249,6 +2249,6 @@ func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	assert.Equal(t, migrav1.PhaseApplied, updated.Status.Phase)
 	require.NotNil(t, updated.Status.LastTransitionTime)
-	assert.True(t, updated.Status.LastTransitionTime.Time.After(past.Time),
+	assert.True(t, updated.Status.LastTransitionTime.After(past.Time),
 		"LastTransitionTime must advance on a real phase change")
 }

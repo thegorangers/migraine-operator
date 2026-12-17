@@ -42,7 +42,10 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, 
 	return prefix + short
 }
 
-const annotationRunFingerprint = "migraine.gorangers.dev/run-fingerprint"
+const (
+	annotationRunFingerprint = "migraine.gorangers.dev/run-fingerprint"
+	releaseKind              = "MigraineRelease"
+)
 
 // migrationRunFingerprint returns the full SHA-256 identity of the resolved
 // inputs that name and configure a migration Job. Job names carry only a
@@ -425,7 +428,7 @@ func buildMigrationJob(
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
+				Kind:       releaseKind,
 				Name:       release.Name,
 				UID:        release.UID,
 				Controller: ptr.To(true),
@@ -483,7 +486,7 @@ func jobOwnedByRelease(job *batchv1.Job, release *migrav1.MigraineRelease) bool 
 
 func controllerOwnedByRelease(obj metav1.Object, release *migrav1.MigraineRelease) bool {
 	owner := metav1.GetControllerOf(obj)
-	if owner == nil || owner.Kind != "MigraineRelease" || owner.UID != release.UID {
+	if owner == nil || owner.Kind != releaseKind || owner.UID != release.UID {
 		return false
 	}
 	// Jobs and catalogue archives created by pre-v1 releases (including

@@ -1,0 +1,26 @@
+apiVersion: migraine.gorangers.dev/v1
+kind: MigraineRelease
+metadata:
+  name: example-migrations-gitops
+  namespace: default
+spec:
+  tagFrom:
+    configMapKeyRef:
+      name: my-service-release
+      key: imageTag
+  migrationTagFrom:
+    configMapKeyRef:
+      name: my-service-release
+      key: migrationTag
+  deployIdFrom:
+    configMapKeyRef:
+      name: my-service-release
+      key: deployId
+  source:
+    configMapRef:
+      name: my-service-migrations
+  migraineImage: ghcr.io/thegorangers/migraine:alpine
+  dsn:
+    secretRef:
+      name: my-service-db
+      key: dsn

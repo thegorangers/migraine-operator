@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,6 +57,30 @@ func validTestArchive(t *testing.T) string {
 	)
 }
 
+// legacyTypeRegAArchive rewrites the regular-file entry's typeflag byte (156)
+// to the legacy NUL value and recomputes the POSIX header checksum. tar.Writer
+// refuses to emit TypeRegA, so patch the raw 512-byte header directly.
+func legacyTypeRegAArchive(t *testing.T) string {
+	t.Helper()
+
+	raw, err := base64.StdEncoding.DecodeString(encodeTar(t,
+		testTarEntry{name: "./changelog.yml", typeflag: tar.TypeReg, body: "version: v0.0.1\n"},
+	))
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(raw), 512)
+
+	raw[156] = '\x00' // legacy TypeRegA (deprecated constant in archive/tar)
+	for i := 148; i < 156; i++ {
+		raw[i] = ' '
+	}
+	var sum int64
+	for _, b := range raw[:512] {
+		sum += int64(b)
+	}
+	copy(raw[148:156], fmt.Sprintf("%06o\x00 ", sum))
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
 func TestArchiveValidation(t *testing.T) {
 	t.Parallel()
 
@@ -76,6 +101,10 @@ func TestArchiveValidation(t *testing.T) {
 		{
 			name:    "valid minimal catalogue",
 			payload: valid,
+		},
+		{
+			name:    "legacy TypeRegA header normalized by tar.Reader",
+			payload: legacyTypeRegAArchive(t),
 		},
 		{
 			name: "absolute path",

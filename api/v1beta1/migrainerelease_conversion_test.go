@@ -312,7 +312,7 @@ func assertSpecFieldsEqual(t *testing.T, src v1beta1.MigraineReleaseSpec, dst mi
 			assert.Equal(t, pair.src.ConfigMapKeyRef.Key, pair.dst.ConfigMapKeyRef.Key, pair.name+".Key")
 		}
 	}
-	assert.Equal(t, []string(src.ImagePullSecrets), []string(dst.ImagePullSecrets), "ImagePullSecrets")
+	assert.Equal(t, src.ImagePullSecrets, dst.ImagePullSecrets, "ImagePullSecrets")
 	assert.Equal(t, src.HistoryLimit, dst.HistoryLimit, "HistoryLimit")
 	assert.Equal(t, src.JobTTLSecondsAfterFinished, dst.JobTTLSecondsAfterFinished, "JobTTLSecondsAfterFinished")
 	assert.Equal(t, src.JobResources, dst.JobResources, "JobResources")

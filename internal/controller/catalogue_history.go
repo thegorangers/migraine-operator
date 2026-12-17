@@ -80,7 +80,7 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 			},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
+				Kind:       releaseKind,
 				Name:       release.Name,
 				UID:        release.UID,
 				Controller: ptr.To(true),

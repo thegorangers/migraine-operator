@@ -20,7 +20,13 @@ CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sq
 
 When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
 
-`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key is missing, the operator falls back to the pre-v0.8.4 behavior.
+`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key resolves to an empty value, the operator falls back to the pre-v0.8.4 deterministic hashing.
+
+## Production guarantees and operations
+
+- [Production guarantees and failure semantics](docs/guarantees.md) — the release state machine, last-success fields vs `status.attempt`, mid-run desired changes, Job adoption rules, strict CLI integrity and `migraine repair` recovery, and deletion/force-delete safety.
+- [Production installation and operations](docs/production.md) — cluster-wide vs least-privilege namespaced RBAC, restricted Pod Security, HA certificate rotation without restarts, and metrics/alerts.
+- [Upgrade guide](docs/upgrade.md) — upgrading from `v1.6.0` with active and failed releases, and migrating manifests to CRD `v1`.
 
 ## Quick start
 
@@ -40,16 +46,24 @@ That's it. From v1.1 the operator manages its own webhook serving cert + CA bund
 
 ## CRD versions
 
-The operator currently serves two CRD versions:
+The operator serves three CRD versions under `migraine.gorangers.dev`:
 
-- `migraine.gorangers.dev/v1beta1` — storage version since v1.0. Spec is identical to v1alpha1 today; future additive fields will land here first.
-- `migraine.gorangers.dev/v1alpha1` — still served for back-compat. Reads transparently round-trip through the conversion webhook.
+- `v1` — **storage version and conversion hub** since the v1 production-readiness release. Use it for all new manifests.
+- `v1beta1` — storage hub prior to `v1`; still served for backward compatibility.
+- `v1alpha1` — original served version; still served for backward compatibility.
 
-Pin to `v1beta1` in new manifests. Existing v1alpha1 resources keep working without modification.
+All three versions round-trip through the `/convert` webhook without losing
+spec or status fields (including explicit zero values and `status.attempt`).
+Existing `v1alpha1` and `v1beta1` resources keep working across the upgrade
+from `v1.6.0`; removing a served version is reserved for a future major release.
 
 ### Create a MigraineRelease
 
-    kubectl apply -f config/samples/migraine_v1alpha1_migrainerelease.yaml
+    kubectl apply -f config/samples/migraine_v1_migrainerelease.yaml
+
+For a GitOps-style release driven by ConfigMap keys (`tagFrom`,
+`migrationTagFrom`, `deployIdFrom`, and `source.configMapRef`), see
+`config/samples/migraine_v1_gitops_migrainerelease.yaml`.
 
 ### Check status
 
@@ -191,21 +205,27 @@ leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 | `source.configMapRef` | ConfigMap with migration files (tar+base64, uploaded by CI) |
 | `source.image` + `source.path` | Alternative: copy migrations from app image |
 | `dsn.secretRef` | Secret with database connection string |
-| `migraineImage` | migraine CLI image (default: `ghcr.io/thegorangers/migraine:alpine`) |
+| `migraineImage` | migraine CLI image (default: `ghcr.io/thegorangers/migraine:alpine`; pin a released CLI tag in production) |
 | `imagePullSecrets` | Registry credentials |
 
 ### Status fields
 
 | Field | Description |
 |-------|-------------|
-| `phase` | `Pending` → `Running` → `Applied` / `Failed` |
-| `currentTag` | Last processed image tag |
-| `currentMigrationTag` | Last processed migration tag (for skip-logic) |
-| `migrationsHash` | SHA-256 of last processed migrations ConfigMap |
-| `jobName` | Name of current/last migration Job |
-| `conditions[Ready]` | Standard K8s condition for Flux/ArgoCD health |
+| `phase` | `Pending` → `Running` → `Applied` / `Failed` (early tag-resolution errors are `Failed`; unschedulable pods stay `Running`) |
+| `currentTag` | Image tag of the last **successful** run (unchanged on failure) |
+| `currentMigrationTag` | Migration tag of the last **successful** run |
+| `migrationsHash` | SHA-256 of the last **successful** migrations ConfigMap; selects the rollback archive |
+| `attempt` | Immutable snapshot (`tag`, `migrationTag`, `migrationsHash`, `deployId`, `migraineImage`, `jobName`, `jobUID`) of the active or last observed Job — including failed runs |
+| `jobName` / `observedJobUID` | Name and UID of the current/last migration Job (mirror `attempt`) |
+| `archiveError` | Non-empty when archiving the migration catalogue failed; the migration itself still proceeds |
+| `conditions[Ready]` | Standard K8s condition (`reason`, `message`, `observedGeneration`) for Flux/ArgoCD health and `kubectl get` |
 
-See [design doc](https://github.com/thegorangers/migraine/blob/master/docs/plans/2026-03-01-k8s-operator-design.md) for controller reconciliation flow details.
+If desired inputs change while a Job is `Running`, the active Job is not
+interrupted and its outcome is attributed to `status.attempt` (the old inputs).
+On success the release then moves to `Pending` with reason `MigrationQueued`
+and launches the new desired state on the next reconcile. See
+[docs/guarantees.md](docs/guarantees.md) for the full reconciliation contract.
 
 ## Troubleshooting
 
@@ -217,9 +237,16 @@ Phase=Failed, reason `MigrationTagEmpty`: `migrationTagFrom` is configured but t
 
 ### Stuck in Pending
 
-MigraineRelease stays in Pending phase. This means the operator hasn't created a Job yet — usually because the migrations ConfigMap doesn't exist.
+A sustained `Pending` phase with `Ready=False, Reason=MigrationQueued` means a
+previous migration Job finished while the desired tag, migration tag, deploy ID,
+or catalogue had already changed, and the follow-up Job has not been created
+yet. Missing tag ConfigMaps (`ConfigMapNotFound`) and empty migration tags
+(`MigrationTagEmpty`) set `Failed`, not `Pending`; unschedulable pods stay
+`Running` with `SchedulingStalled`.
 
-**Fix:** Run a CI deploy, which uploads the migrations ConfigMap.
+**Fix:** Check `kubectl describe migrainerelease <name>` and the operator logs.
+If the phase does not advance within a reconcile cycle (~10s), inspect the
+operator pod and the referenced source ConfigMap.
 
 ### Migration Job failed
 

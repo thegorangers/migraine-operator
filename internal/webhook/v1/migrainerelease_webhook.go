@@ -23,13 +23,10 @@ import (
 	"errors"
 
 	ctrl "sigs.k8s.io/controller-runtime"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
-
-var migrainereleaselog = logf.Log.WithName("migrainerelease-resource")
 
 // SetupMigraineReleaseWebhookWithManager registers the validating, defaulting,
 // and conversion webhooks for MigraineRelease with the manager. Called from

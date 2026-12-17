@@ -44,8 +44,17 @@ jobs:
             exit 1
           fi
 
+      # Runs unit + envtest suites, kustomize render invariants for the base,
+      # high-availability and namespaced modes, and the documentation/example
+      # release gate (hack/verify-docs.sh).
       - name: Running Tests
         run: make test
+
+      # Explicit release-gate step: examples use apiVersion v1, every `make`
+      # target and local path referenced in README/docs exists, and all CRD
+      # Ready-condition reasons are documented.
+      - name: Verify documentation and examples
+        run: make verify-docs
 
       - name: Upload coverage to Codecov
         if: always()

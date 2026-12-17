@@ -52,6 +52,12 @@ linters:
       - linters:
           - goconst
         path: _test\.go
+      # Exhaustive pointer-independence assertions for v1alpha1 -> v1 and
+      # v1 -> v1alpha1 operate on distinct named API structs, so the explicit
+      # field-by-field checks intentionally repeat the same shape.
+      - linters:
+          - dupl
+        path: _test\.go
     paths:
       - third_party$
       - builtin$

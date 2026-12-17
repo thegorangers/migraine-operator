@@ -10,7 +10,7 @@ remediations:
 |---|---|---|
 | `MigrationsApplied` | Terminal success. Status.Phase=Applied. | None. |
 | `MigrationRunning` | Job in flight (default in-progress reason) | Wait. Sustained >15 min for a small migration → check Pod logs. |
-| `ConfigMapNotFound` | Referenced source ConfigMap doesn't exist | Verify the source ConfigMap was created by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. |
+| `ConfigMapNotFound` | `tagFrom` ConfigMap is missing, the key is absent, or its value is empty (`Phase=Failed` before any Job is created) | Verify the release/tag ConfigMap was created and populated by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. Recovers automatically once the key is set. |
 | `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` key is empty or missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
 | `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — the image is pulled with a per-namespace pull secret, so it has to exist in every namespace a release runs in, and be named in `spec.imagePullSecrets`. |
 | `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. If the namespace has a `ResourceQuota` that mandates limits, the pod is being rejected outright: set `spec.jobResources.limits`. |
@@ -193,9 +193,11 @@ Series are removed when a release is deleted, so a stale alert never points at
 a release that no longer exists.
 
 `config/prometheus/alerts.yaml` ships a `PrometheusRule` covering the failures
-worth waking up for: a migration stuck over 30 minutes, a failed migration, a
-release stuck Pending for 15 minutes, repeated Job recovery, and the operator
-itself not being scraped. It renders with the rest of `config/prometheus`.
+worth waking up for: a migration stuck over 30 minutes, a `Failed` release
+(either a failed Job or a pre-Job `ConfigMapNotFound` / `MigrationTagEmpty`
+error), a release stuck `Pending` (`MigrationQueued`) for 15 minutes, repeated
+Job recovery, and the operator itself not being scraped. It renders with the
+rest of `config/prometheus`.
 Tune the `for:` durations to your deployment cadence — the defaults assume
 migrations finish in minutes.
 

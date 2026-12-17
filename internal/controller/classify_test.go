@@ -18,7 +18,7 @@ import (
 )
 
 // helper: build a Pod owned by the given Job (modern label).
-func jobPod(ns, jobName, reason string, asInit bool, pending bool, created time.Time) corev1.Pod {
+func jobPod(ns, jobName, reason string, created time.Time) corev1.Pod {
 	pod := corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              jobName + "-pod-" + reason,
@@ -26,17 +26,11 @@ func jobPod(ns, jobName, reason string, asInit bool, pending bool, created time.
 			Labels:            map[string]string{"batch.kubernetes.io/job-name": jobName},
 			CreationTimestamp: metav1.NewTime(created),
 		},
-	}
-	if pending {
-		pod.Status.Phase = corev1.PodPending
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	}
 	if reason != "" {
 		cs := corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
-		if asInit {
-			pod.Status.InitContainerStatuses = []corev1.ContainerStatus{cs}
-		} else {
-			pod.Status.ContainerStatuses = []corev1.ContainerStatus{cs}
-		}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{cs}
 	}
 	return pod
 }
@@ -59,7 +53,7 @@ func newClassifyReconciler(objs ...any) *MigraineReleaseReconciler {
 func TestClassifyRunningJob_ImagePullError(t *testing.T) {
 	release := newTestRelease()
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j-pull", Namespace: release.Namespace}}
-	pod := jobPod(release.Namespace, job.Name, "ImagePullBackOff", false, true, time.Now())
+	pod := jobPod(release.Namespace, job.Name, "ImagePullBackOff", time.Now())
 
 	r := newClassifyReconciler(job, &pod)
 	reason, msg := r.classifyRunningJob(context.Background(), release, job)
@@ -71,7 +65,7 @@ func TestClassifyRunningJob_SchedulingStalled(t *testing.T) {
 	release := newTestRelease()
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j-stalled", Namespace: release.Namespace}}
 	// Pending pod, 10min old, no container statuses → SchedulingStalled (threshold=5min).
-	pod := jobPod(release.Namespace, job.Name, "", false, true, time.Now().Add(-10*time.Minute))
+	pod := jobPod(release.Namespace, job.Name, "", time.Now().Add(-10*time.Minute))
 
 	r := newClassifyReconciler(job, &pod)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
@@ -98,7 +92,7 @@ func TestClassifyRunningJob_DefaultMigrationRunning(t *testing.T) {
 	release := newTestRelease()
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j-ok", Namespace: release.Namespace}}
 	// Fresh Pending pod with no container statuses — within 5min → falls through to MigrationRunning.
-	pod := jobPod(release.Namespace, job.Name, "", false, true, time.Now())
+	pod := jobPod(release.Namespace, job.Name, "", time.Now())
 
 	r := newClassifyReconciler(job, &pod)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
@@ -133,7 +127,7 @@ func TestMissingDSNKeyClassifiedAsConfigError(t *testing.T) {
 	// Kubelet reports CreateContainerConfigError when a referenced Secret or key
 	// (e.g. the DSN SecretKeyRef) is missing; the controller must surface this
 	// from Pod status without reading the Secret itself.
-	pod := jobPod(release.Namespace, job.Name, "CreateContainerConfigError", false, true, time.Now())
+	pod := jobPod(release.Namespace, job.Name, "CreateContainerConfigError", time.Now())
 	pod.Status.ContainerStatuses[0].State.Waiting.Message = `couldn't find key dsn in Secret production/my-db-creds`
 
 	r := newClassifyReconciler(job, &pod)
