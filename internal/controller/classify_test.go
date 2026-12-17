@@ -127,6 +127,21 @@ func TestClassifyRunningJob_LegacyJobNameLabel(t *testing.T) {
 	assert.Equal(t, migrav1alpha1.ReasonImagePullError, reason)
 }
 
+func TestMissingDSNKeyClassifiedAsConfigError(t *testing.T) {
+	release := newTestRelease()
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j-bad-dsn", Namespace: release.Namespace}}
+	// Kubelet reports CreateContainerConfigError when a referenced Secret or key
+	// (e.g. the DSN SecretKeyRef) is missing; the controller must surface this
+	// from Pod status without reading the Secret itself.
+	pod := jobPod(release.Namespace, job.Name, "CreateContainerConfigError", false, true, time.Now())
+	pod.Status.ContainerStatuses[0].State.Waiting.Message = `couldn't find key dsn in Secret production/my-db-creds`
+
+	r := newClassifyReconciler(job, &pod)
+	reason, msg := r.classifyRunningJob(context.Background(), release, job)
+	assert.Equal(t, migrav1alpha1.ReasonMigrationConfigError, reason)
+	assert.Contains(t, msg, "my-db-creds")
+}
+
 func TestListJobPods_PrefersModernLabel(t *testing.T) {
 	r := newClassifyReconciler()
 	pods := r.listJobPods(context.Background(), "nonexistent-ns", "no-such-job")

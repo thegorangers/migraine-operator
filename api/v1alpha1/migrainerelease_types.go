@@ -50,6 +50,7 @@ const (
 	ReasonMigrationTagEmpty    = "MigrationTagEmpty"    // v1.6.0
 	ReasonMigrationQueued      = "MigrationQueued"
 	ReasonMigrationJobReplaced = "MigrationJobReplaced"
+	ReasonMigrationConfigError = "MigrationConfigError"
 )
 
 // SourceSpec defines where to find migration files.

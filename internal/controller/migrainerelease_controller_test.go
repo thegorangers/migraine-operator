@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -295,7 +296,9 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	err = cl.Get(context.Background(), req.NamespacedName, &updated)
 	require.NoError(t, err)
 	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
-	assert.Equal(t, "v1.2.0", updated.Status.CurrentTag, "should record failed tag")
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.2.0", updated.Status.Attempt.Tag, "should record failed attempt tag")
+	assert.Empty(t, updated.Status.CurrentTag, "failed run must not populate last-success CurrentTag")
 }
 
 func TestReconcile_NotFound_NoError(t *testing.T) {
@@ -1454,7 +1457,9 @@ func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
 
 	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
 	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
-	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "failed old attempt must not be attributed to v2.0.0")
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v1.0.0", updated.Status.Attempt.Tag, "failed old attempt must not be attributed to v2.0.0")
+	assert.Empty(t, updated.Status.CurrentTag, "v1.0.0 failed, so no last-success CurrentTag exists yet")
 
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1, "new desired Job must not be created in the same reconcile as old Job failure")
@@ -1469,7 +1474,7 @@ func TestChangedDesiredStartsAfterOldJobFailure(t *testing.T) {
 	assert.NotEqual(t, oldJobName, updated.Status.JobName)
 	require.NotNil(t, updated.Status.Attempt)
 	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag)
-	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "CurrentTag remains the last recorded attempt until v2 succeeds")
+	assert.Empty(t, updated.Status.CurrentTag, "CurrentTag stays empty until a migration succeeds")
 }
 
 // TestOldJobSuccessDoesNotMarkNewTagApplied pins that completing an old Job
@@ -1923,4 +1928,177 @@ func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 	var jobs batchv1.JobList
 	require.NoError(t, cl.List(ctx, &jobs))
 	assert.Len(t, jobs.Items, 1, "must neither delete the unknown Job nor create a replacement behind its back")
+}
+
+// A failed migration records its immutable Attempt but must never overwrite
+// the last successful tag, migrationTag, or catalogue hash — the hash in
+// particular selects the archive mounted for a subsequent rollback.
+func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
+	migrationsCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
+		Data:       map[string]string{"migrations.tar.b64": "djIK"},
+	}
+	hashV2 := hashConfigMapData(migrationsCM.Data)
+
+	release := newTestRelease()
+	release.Spec.Source = migrav1alpha1.SourceSpec{
+		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-migrations"},
+	}
+	release.Spec.Tag = "v2.0.0"
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:               migrav1alpha1.PhaseApplied,
+		CurrentTag:          "v1.0.0",
+		CurrentMigrationTag: "v0.0.1",
+		MigrationsHash:      "sha256:applied-v1",
+	}
+
+	r, cl := newReconciler(release, migrationsCM)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, hashV2, updated.Status.Attempt.MigrationsHash)
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v2.0.0", updated.Status.Attempt.Tag, "failed attempt must still be recorded")
+	assert.Equal(t, hashV2, updated.Status.Attempt.MigrationsHash)
+	assert.Equal(t, "v1.0.0", updated.Status.CurrentTag, "failed run must not replace last successful tag")
+	assert.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag, "failed run must not replace last successful migrationTag")
+	assert.Equal(t, "sha256:applied-v1", updated.Status.MigrationsHash, "failed run must not replace last successful catalogue hash")
+}
+
+// When migrationTag changes for the same deploy tag and the migration fails,
+// the Failed no-op guard must compare desired against the failed Attempt —
+// not the previous successful CurrentMigrationTag — otherwise the controller
+// re-adopts the same failed Job and loops Failed -> Running -> Failed.
+func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
+	imageCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
+		Data:       map[string]string{"migrationTag": "v0.0.2"},
+	}
+	release := newTestRelease()
+	release.Spec.Tag = "v1.2.0"
+	release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
+		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "svc-image", Key: "migrationTag"},
+	}
+	release.Status = migrav1alpha1.MigraineReleaseStatus{
+		Phase:               migrav1alpha1.PhaseApplied,
+		CurrentTag:          "v1.2.0",
+		CurrentMigrationTag: "v0.0.1",
+	}
+
+	r, cl := newReconciler(release, imageCM)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.NotNil(t, updated.Status.Attempt)
+	assert.Equal(t, "v0.0.2", updated.Status.Attempt.MigrationTag)
+	failedJobName := updated.Status.JobName
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	for range 3 {
+		res, err := r.Reconcile(ctx, requestFor(release))
+		require.NoError(t, err)
+		assert.Zero(t, res.RequeueAfter, "unchanged failed inputs with a live failed Job must be a no-op")
+
+		require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+		assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
+		assert.Equal(t, failedJobName, updated.Status.JobName)
+	}
+
+	require.NoError(t, cl.List(ctx, &jobs))
+	assert.Len(t, jobs.Items, 1, "must not create or re-adopt the failed Job in a loop")
+	assert.Equal(t, "v0.0.1", updated.Status.CurrentMigrationTag)
+}
+
+// A change to the ConfigMap backing spec.deployIdFrom must wake the release
+// so a new CI deploy nonce produces a fresh migration Job.
+func TestDeployIDConfigMapTriggersReconcile(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.DeployIDFrom = &migrav1alpha1.TagFrom{
+		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "ci-deploy", Key: "deployId"},
+	}
+	deployCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: release.Namespace},
+		Data:       map[string]string{"deployId": "pipe-2-job-9"},
+	}
+
+	r, _ := newReconciler(release, deployCM)
+	reqs := r.configMapToReleases(context.Background(), deployCM)
+	require.Len(t, reqs, 1)
+	assert.Equal(t, requestFor(release), reqs[0])
+
+	unrelated := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-cm", Namespace: release.Namespace},
+	}
+	assert.Empty(t, r.configMapToReleases(context.Background(), unrelated))
+}
+
+// Status.LastTransitionTime must only move when the phase actually changes,
+// not on every periodic status refresh while a Job runs.
+func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
+	release := newTestRelease()
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+
+	_, err := r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+
+	var updated migrav1alpha1.MigraineRelease
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+
+	past := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	updated.Status.LastTransitionTime = &past
+	require.NoError(t, cl.Status().Update(ctx, &updated))
+
+	// Running -> Running status refresh must keep the original transition time.
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	require.NotNil(t, updated.Status.LastTransitionTime)
+	assert.True(t, updated.Status.LastTransitionTime.Time.Equal(past.Time),
+		"LastTransitionTime must stay stable within the same phase")
+
+	// Running -> Applied is a real phase transition and must advance it.
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(ctx, &jobs))
+	require.Len(t, jobs.Items, 1)
+	job := jobs.Items[0]
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+	require.NoError(t, cl.Status().Update(ctx, &job))
+
+	_, err = r.Reconcile(ctx, requestFor(release))
+	require.NoError(t, err)
+	require.NoError(t, cl.Get(ctx, requestFor(release).NamespacedName, &updated))
+	assert.Equal(t, migrav1alpha1.PhaseApplied, updated.Status.Phase)
+	require.NotNil(t, updated.Status.LastTransitionTime)
+	assert.True(t, updated.Status.LastTransitionTime.Time.After(past.Time),
+		"LastTransitionTime must advance on a real phase change")
 }

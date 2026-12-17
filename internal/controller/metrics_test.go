@@ -179,6 +179,46 @@ func TestReconcile_DeletionDropsMetricSeries(t *testing.T) {
 		"elapsed-time series must not outlive the release")
 }
 
+// Early failures (before a Job is ever created) must still publish the Failed
+// phase gauge, or alerts watching migraine_release_phase stay silent while the
+// release is stuck failing tag/migrationTag resolution.
+func TestEarlyResolutionFailureUpdatesPhaseMetric(t *testing.T) {
+	t.Run("tag resolution failure", func(t *testing.T) {
+		resetMetrics()
+		release := newTestRelease()
+		release.Spec.Tag = ""
+		release.Spec.TagFrom = &migrav1alpha1.TagFrom{
+			ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "tag"},
+		}
+		r, _ := newReconciler(release)
+
+		_, err := r.Reconcile(context.Background(), requestFor(release))
+		require.Error(t, err)
+
+		assert.InDelta(t, 1, testutil.ToFloat64(
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseFailed))), 0.001)
+		assert.InDelta(t, 0, testutil.ToFloat64(
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseRunning))), 0.001)
+	})
+
+	t.Run("empty migration tag", func(t *testing.T) {
+		resetMetrics()
+		release := newTestRelease()
+		release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
+			ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "migrationTag"},
+		}
+		r, _ := newReconciler(release)
+
+		_, err := r.Reconcile(context.Background(), requestFor(release))
+		require.NoError(t, err)
+
+		assert.InDelta(t, 1, testutil.ToFloat64(
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseFailed))), 0.001)
+		assert.InDelta(t, 0, testutil.ToFloat64(
+			phaseGauge.WithLabelValues(release.Namespace, release.Name, string(migrav1alpha1.PhaseRunning))), 0.001)
+	})
+}
+
 func ptrTime(t time.Time) *metav1.Time {
 	mt := metav1.NewTime(t)
 

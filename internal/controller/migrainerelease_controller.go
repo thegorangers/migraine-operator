@@ -201,42 +201,46 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		deployId = ""
 	}
 
-	// 5. No-op: tag, migrationTag, and migrations unchanged.
-	if tag == release.Status.CurrentTag {
-		migrationTagUnchanged := migrationTag == release.Status.CurrentMigrationTag
-		hashUnchanged := migrationsHash == "" || migrationsHash == release.Status.MigrationsHash
+	// 5. No-op: tag, migrationTag, and migrations unchanged from last success.
+	if release.Status.Phase == migrainev1alpha1.PhaseApplied &&
+		tag == release.Status.CurrentTag &&
+		migrationTag == release.Status.CurrentMigrationTag &&
+		(migrationsHash == "" || migrationsHash == release.Status.MigrationsHash) {
+		log.Info("Tag matches current, nothing to do", "tag", tag)
+		return ctrl.Result{}, nil
+	}
 
-		if release.Status.Phase == migrainev1alpha1.PhaseApplied && hashUnchanged && migrationTagUnchanged {
-			log.Info("Tag matches current, nothing to do", "tag", tag)
+	// Don't retry failed migrations for the same resolved inputs — wait for a
+	// change. Compare desired against the immutable Attempt snapshot rather
+	// than last-success fields: a failed run leaves CurrentTag,
+	// CurrentMigrationTag, and MigrationsHash pointing at the previous
+	// success, so comparing desired to last-success would miss the guard and
+	// re-adopt the same failed Job in a Failed -> Running -> Failed loop.
+	//
+	// EXCEPT when the recorded Job is gone or replaced. v0.10.0 recovery branch:
+	// if a human (or some external actor) deletes the failed Job, fall through
+	// to reconcileNewTag and re-create. Without this, MigraineRelease stays
+	// Failed forever until tag/migrationTag/migrationsHash changes — which
+	// forced operators to issue a no-op redeploy just to free the reconciler.
+	if release.Status.Phase == migrainev1alpha1.PhaseFailed &&
+		failedAttemptMatchesDesired(&release.Status, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage) {
+		jobAlive, err := r.recordedJobAlive(ctx, &release)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if jobAlive {
+			log.Info("Last migration failed for these inputs, waiting for change", "tag", tag)
 			return ctrl.Result{}, nil
 		}
-
-		// Don't retry failed migrations for the same tag+hash+migrationTag — wait for a change.
-		//
-		// EXCEPT when the recorded Job is gone or replaced. v0.10.0 recovery branch:
-		// if a human (or some external actor) deletes the failed Job, fall through
-		// to reconcileNewTag and re-create. Without this, MigraineRelease stays
-		// Failed forever until tag/migrationTag/migrationsHash changes — which
-		// forced operators to issue a no-op redeploy just to free the reconciler.
-		if release.Status.Phase == migrainev1alpha1.PhaseFailed && hashUnchanged && migrationTagUnchanged {
-			jobAlive, err := r.recordedJobAlive(ctx, &release)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			if jobAlive {
-				log.Info("Last migration failed for this tag, waiting for change", "tag", tag)
-				return ctrl.Result{}, nil
-			}
-			var lastJobName string
-			var lastJobUID types.UID
-			if lastAttempt := observedAttempt(&release.Status); lastAttempt != nil {
-				lastJobName, lastJobUID = lastAttempt.JobName, lastAttempt.JobUID
-			}
-			log.Info("Last migration Job is gone or replaced — re-creating",
-				"jobName", lastJobName, "uid", lastJobUID)
-			recoveryCounter.WithLabelValues(release.Namespace, release.Name).Inc()
-			// Fall through to reconcileNewTag.
+		var lastJobName string
+		var lastJobUID types.UID
+		if lastAttempt := observedAttempt(&release.Status); lastAttempt != nil {
+			lastJobName, lastJobUID = lastAttempt.JobName, lastAttempt.JobUID
 		}
+		log.Info("Last migration Job is gone or replaced — re-creating",
+			"jobName", lastJobName, "uid", lastJobUID)
+		recoveryCounter.WithLabelValues(release.Namespace, release.Name).Inc()
+		// Fall through to reconcileNewTag.
 	}
 
 	// 6. Job running: check its status against the immutable attempt snapshot,
@@ -321,7 +325,6 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 			return ctrl.Result{}, fmt.Errorf("delete terminal legacy Job %s: %w", job.Name, err)
 		}
 		recordMigrationFinished(release.Namespace, release.Name, result, &job)
-		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhasePending)
 
 		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = migrainev1alpha1.PhasePending
@@ -343,7 +346,7 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	// Check if the Job completed successfully.
 	if isJobComplete(&job) {
 		desiredChanged := !attemptMatchesDesired(
-			attempt, tag, migrationsHash, migrationTag, deployId, release.Spec.MigraineImage,
+			attempt, tag, migrationTag, migrationsHash, deployId, release.Spec.MigraineImage,
 		)
 		log.Info("Migration Job succeeded", "job", job.Name, "tag", attempt.Tag)
 		r.Recorder.Eventf(release, nil, "Normal", "MigrationApplied", "Reconcile",
@@ -367,8 +370,6 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 			condition.Message = "Migration Job " + job.Name + " applied tag " + attempt.Tag +
 				"; desired changes are queued"
 		}
-		recordPhase(release.Namespace, release.Name, nextPhase)
-
 		return requeue, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 			s.Phase = nextPhase
 			s.Attempt = attempt.DeepCopy()
@@ -386,13 +387,13 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 			"Migration Job %s failed", job.Name)
 
 		recordMigrationFinished(release.Namespace, release.Name, resultFailed, &job)
-		recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseFailed)
 
 		return ctrl.Result{}, r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+			// Keep last-success fields (CurrentTag, CurrentMigrationTag,
+			// MigrationsHash) untouched: a failed run never became the applied
+			// schema, and MigrationsHash selects the archive mounted on rollback.
 			s.Phase = migrainev1alpha1.PhaseFailed
 			s.Attempt = attempt.DeepCopy()
-			s.CurrentTag = attempt.Tag
-			s.MigrationsHash = attempt.MigrationsHash
 			setCondition(s, metav1.Condition{
 				Type:               migrainev1alpha1.ConditionReady,
 				Status:             metav1.ConditionFalse,
@@ -404,14 +405,13 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 	}
 
 	// Job still running. Inspect pod state to refine the Ready-condition
-	// Reason — distinguishes ImagePullError / SchedulingStalled /
-	// MigrationTimeout from the generic MigrationRunning case so
-	// downstream alert rules can split severity (see migraine-operator
+	// Reason — distinguishes MigrationConfigError / ImagePullError /
+	// SchedulingStalled / MigrationTimeout from the generic MigrationRunning
+	// case so downstream alert rules can split severity (see migraine-operator
 	// docs/plans/2026-05-16-v0.10.0-failed-recovery-design.md §"#7 Reason
 	// enrichment").
 	reason, message := r.classifyRunningJob(ctx, release, &job)
 	recordMigrationRunning(release.Namespace, release.Name, &job)
-	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
 	// A timer, not a retry: the Job watch already wakes us on completion, but
 	// the running-long reason and the elapsed-seconds gauge are only refreshed
 	// on a tick, and nothing else produces one while a migration runs.
@@ -442,7 +442,6 @@ func (r *MigraineReleaseReconciler) refuseRunningJob(
 	release *migrainev1alpha1.MigraineRelease,
 	msg string,
 ) (ctrl.Result, error) {
-	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
 	if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
 		setCondition(s, metav1.Condition{
 			Type:               migrainev1alpha1.ConditionReady,
@@ -473,7 +472,14 @@ func (r *MigraineReleaseReconciler) classifyRunningJob(
 	}
 
 	pods := r.listJobPods(ctx, release.Namespace, job.Name)
+	configMsg, configErr := podContainerConfigError(pods)
 	switch {
+	case configErr:
+		msg := "Migration Job pod cannot start: container configuration error (missing or invalid Secret key reference). Check the DSN secretRef."
+		if configMsg != "" {
+			msg += " " + configMsg
+		}
+		return migrainev1alpha1.ReasonMigrationConfigError, msg
 	case podImagePullStuck(pods):
 		return migrainev1alpha1.ReasonImagePullError,
 			"Migration Job pod cannot pull image. Verify the namespace's image-pull secret."
@@ -566,7 +572,6 @@ func (r *MigraineReleaseReconciler) reconcileNewTag(
 			"Created migration Job %s for tag %s", job.Name, tag)
 	}
 
-	recordPhase(release.Namespace, release.Name, migrainev1alpha1.PhaseRunning)
 	recordMigrationRunning(release.Namespace, release.Name, job)
 
 	err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
@@ -678,16 +683,40 @@ func (r *MigraineReleaseReconciler) recordedJob(
 	return &job, nil
 }
 
+// failedAttemptMatchesDesired reports whether the resolved desired inputs
+// still equal the inputs of the failed run. Releases upgraded from a version
+// without status.attempt fall back to the last recorded tag/hash pair.
+func failedAttemptMatchesDesired(
+	status *migrainev1alpha1.MigraineReleaseStatus,
+	tag, migrationsHash, migrationTag, deployID, migraineImage string,
+) bool {
+	if status.Attempt != nil {
+		return attemptMatchesDesired(status.Attempt, tag, migrationTag, migrationsHash, deployID, migraineImage)
+	}
+	return status.CurrentTag == tag &&
+		(status.MigrationsHash == "" || status.MigrationsHash == migrationsHash) &&
+		status.CurrentMigrationTag == migrationTag
+}
+
 func (r *MigraineReleaseReconciler) updateStatus(
 	ctx context.Context,
 	release *migrainev1alpha1.MigraineRelease,
 	mutate func(*migrainev1alpha1.MigraineReleaseStatus),
 ) error {
-	now := metav1.Now()
-	release.Status.LastTransitionTime = &now
+	previousPhase := release.Status.Phase
 	mutate(&release.Status)
+	if release.Status.Phase != previousPhase || release.Status.LastTransitionTime == nil {
+		now := metav1.Now()
+		release.Status.LastTransitionTime = &now
+	}
 
-	return r.Status().Update(ctx, release)
+	if err := r.Status().Update(ctx, release); err != nil {
+		return err
+	}
+	// Centralize the phase gauge with status persistence so early failures
+	// (tag or migrationTag resolution) publish the same phase they report.
+	recordPhase(release.Namespace, release.Name, release.Status.Phase)
+	return nil
 }
 
 func isJobComplete(job *batchv1.Job) bool {
@@ -772,6 +801,10 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 		}
 		// Migrations ConfigMap changed.
 		if rel.Spec.Source.ConfigMapRef != nil && rel.Spec.Source.ConfigMapRef.Name == cm.Name {
+			match = true
+		}
+		// Per-deploy nonce ConfigMap changed.
+		if rel.Spec.DeployIDFrom != nil && rel.Spec.DeployIDFrom.ConfigMapKeyRef.Name == cm.Name {
 			match = true
 		}
 		if match {

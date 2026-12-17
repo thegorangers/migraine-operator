@@ -17,7 +17,8 @@ import (
 //
 // Reasons matched: ImagePullBackOff, ErrImagePull, RegistryUnavailable.
 // Other waiting reasons (CrashLoopBackOff, CreateContainerConfigError)
-// belong to different failure modes and are not flagged here.
+// belong to different failure modes and are not flagged here; see
+// podContainerConfigError for CreateContainerConfigError.
 func podImagePullStuck(pods []corev1.Pod) bool {
 	for _, p := range pods {
 		statuses := append([]corev1.ContainerStatus{}, p.Status.ContainerStatuses...)
@@ -34,6 +35,25 @@ func podImagePullStuck(pods []corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// podContainerConfigError returns the kubelet's waiting message when any
+// container (init or main) is blocked on CreateContainerConfigError. This is
+// how a missing or mis-keyed DSN Secret surfaces on the release: kubelet
+// reports the missing Secret/key name in the container status, so the
+// controller never needs to read the Secret's data to classify the failure.
+func podContainerConfigError(pods []corev1.Pod) (string, bool) {
+	for _, p := range pods {
+		statuses := append([]corev1.ContainerStatus{}, p.Status.ContainerStatuses...)
+		statuses = append(statuses, p.Status.InitContainerStatuses...)
+		for _, cs := range statuses {
+			w := cs.State.Waiting
+			if w != nil && w.Reason == "CreateContainerConfigError" {
+				return w.Message, true
+			}
+		}
+	}
+	return "", false
 }
 
 // podSchedulingStalled returns true when a pod has been Pending without
