@@ -146,18 +146,17 @@ func runNonTransactionalFaultScenario(t *testing.T, mode, outcome string, wantIn
 		"0003_create_gadgets": "v1.1.0",
 	})
 
-	if mode == "after" {
-		runNonTransactionalDownScenario(ctx, g, ns, releaseName, cliImage, proxyDSN, proxyControlURL, "catalogue-v1", resumed)
-	}
+	runNonTransactionalDownScenario(ctx, g, ns, releaseName, cliImage, proxyDSN, proxyControlURL,
+		"catalogue-v1", mode, outcome, resumed)
 	assertNoDSNLeak(ctx, g, ns, releaseName, proxyDSN)
 }
 
 func runNonTransactionalDownScenario(
-	ctx context.Context, g Gomega, ns, releaseName, cliImage, proxyDSN, proxyControlURL, catalogueV1 string,
+	ctx context.Context, g Gomega, ns, releaseName, cliImage, proxyDSN, proxyControlURL, catalogueV1, mode, outcome string,
 	prev *v1.MigraineRelease,
 ) {
 	indexDown := "DROP INDEX CONCURRENTLY IF EXISTS idx_widgets_name"
-	g.Expect(armPGProxyFault(ctx, proxyControlURL, "after", indexDown)).To(Succeed())
+	g.Expect(armPGProxyFault(ctx, proxyControlURL, mode, indexDown)).To(Succeed())
 	g.Expect(setDeployIDConfigMap(ctx, ns, releaseName, "deploy-2-rollback", "")).To(Succeed())
 	g.Expect(patchWorkflowRelease(ctx, ns, releaseName,
 		`{"spec":{"tag":"v1.0.0","source":{"configMapRef":{"name":"`+catalogueV1+`"}}}}`)).To(Succeed())
@@ -165,7 +164,7 @@ func runNonTransactionalDownScenario(
 	failed, _ := waitForReleaseFailure(ctx, g, ns, releaseName, string(prev.Status.Attempt.JobUID))
 	g.Expect(waitForPGProxyFault(ctx, proxyControlURL)).To(Succeed())
 	assertLastSuccessPreserved(g, failed, prev)
-	assertPostgresIndexState(ctx, g, ns, false)
+	assertPostgresIndexState(ctx, g, ns, mode == "before")
 	assertTableMissing(ctx, g, ns, "gadgets")
 	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
 		"0001_create_widgets": "v1.0.0",
@@ -178,16 +177,28 @@ func runNonTransactionalDownScenario(
 	g.Expect(markers[0].Name).To(Equal("0002_add_name_idx"))
 
 	resolveOut, err := runMigraineCLIJob(ctx, ns, "repair-resolve-down", cliImage, proxyDSN,
-		"repair", "resolve", "--id", markers[0].ID.String(), "--outcome", "completed", "--yes")
+		"repair", "resolve", "--id", markers[0].ID.String(), "--outcome", outcome, "--yes")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(resolveOut).To(ContainSubstring(markers[0].ID.String()))
 	assertRepairListEmpty(ctx, g, ns, cliImage, proxyDSN)
-	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
-		"0001_create_widgets": "v1.0.0",
-	})
+	assertPostgresIndexState(ctx, g, ns, outcome == "not-completed")
+	if outcome == "not-completed" {
+		assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
+			"0001_create_widgets": "v1.0.0",
+			"0002_add_name_idx":   "v1.1.0",
+		})
+	} else {
+		assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
+			"0001_create_widgets": "v1.0.0",
+		})
+	}
 
+	// For before/not-completed the index and active revision survived; the next
+	// apply safely re-runs DROP INDEX CONCURRENTLY and retires the revision.
+	// For after/completed the retry observes the already-retired schema.
 	final := waitForFreshReleaseAppliedAfterJobDelete(ctx, g, ns, releaseName, failed.Status.Attempt.JobName)
 	g.Expect(final.Status.CurrentTag).To(Equal("v1.0.0"))
+	assertPostgresIndexState(ctx, g, ns, false)
 	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
 		"0001_create_widgets": "v1.0.0",
 	})
@@ -241,4 +252,37 @@ func TestFaultInjectionUnitParseRepairList(t *testing.T) {
 	g.Expect(err).To(HaveOccurred(), "malformed UUID must fail parsing rather than be skipped")
 	_, err = parseRepairList("unexpected banner output\n")
 	g.Expect(err).To(HaveOccurred(), "non-empty output without markers must not pass as an empty list")
+}
+
+// TestFaultInjectionUnitMidSetPrefixSensitivity verifies the exact PostgreSQL
+// assertions used by the mid-set and repair scenarios reject unsafe states.
+func TestFaultInjectionUnitMidSetPrefixSensitivity(t *testing.T) {
+	widgetsOnly := map[string]bool{"widgets": true}
+	validPrefix := []Revision{
+		{Name: "0001_create_widgets", Tag: "v1.0.0"},
+	}
+	if err := checkAppliedPostgresState(widgetsOnly, validPrefix, []string{"widgets"},
+		map[string]string{"0001_create_widgets": "v1.0.0"}); err != nil {
+		t.Fatalf("valid mid-set prefix rejected: %v", err)
+	}
+	for name, rows := range map[string][]Revision{
+		"failed 0002 booked as active": {
+			{Name: "0001_create_widgets", Tag: "v1.0.0"},
+			{Name: "0002_bad_gadgets", Tag: "v1.0.0"},
+		},
+		"prefix 0001 missing": {},
+		"0003 ran after 0002 failure": {
+			{Name: "0001_create_widgets", Tag: "v1.0.0"},
+			{Name: "0003_after_gadgets", Tag: "v1.0.0"},
+		},
+	} {
+		if err := checkAppliedPostgresState(widgetsOnly, rows, []string{"widgets"},
+			map[string]string{"0001_create_widgets": "v1.0.0"}); err == nil {
+			t.Fatalf("unsafe state %q was accepted", name)
+		}
+	}
+	if err := checkAppliedPostgresState(map[string]bool{}, validPrefix, []string{"widgets"},
+		map[string]string{"0001_create_widgets": "v1.0.0"}); err == nil {
+		t.Fatal("missing widgets table was accepted")
+	}
 }

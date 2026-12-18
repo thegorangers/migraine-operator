@@ -628,9 +628,8 @@ func TestUpgradePreviousCLITrackingSchema(t *testing.T) {
 	}()
 
 	cliRoot := os.Getenv("MIGRAINE_CLI_ROOT")
-	if cliRoot == "" {
-		t.Skip("MIGRAINE_CLI_ROOT is required to build the previous v1.3.0 CLI image")
-	}
+	g.Expect(cliRoot).NotTo(BeEmpty(),
+		"MIGRAINE_CLI_ROOT must point to the migraine checkout to build the previous v1.3.0 CLI image")
 	buildPreviousCLIImage(ctx, g, cliRoot)
 
 	g.Expect(createLegacyCatalogueConfigMap(ctx, ns, "catalogue-v1", []fixtureRevision{widgetRevision})).To(Succeed())

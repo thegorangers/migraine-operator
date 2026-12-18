@@ -188,9 +188,9 @@ func runDesiredChangeScenario(t *testing.T) {
 	assertNoDSNLeak(ctx, g, ns, releaseName, dsnSecret)
 }
 
-// TestRecoveryMidSetFailurePreservesPrefix verifies that when a later revision
-// in a multi-revision release fails, earlier committed revisions stay applied
-// and later revisions never start.
+// TestRecoveryMidSetFailurePreservesPrefix starts from an empty database and
+// applies a three-revision release where 0001 commits in the same apply, 0002
+// fails transactionally, and 0003 never executes.
 func TestRecoveryMidSetFailurePreservesPrefix(t *testing.T) {
 	g := NewWithT(t)
 	ctx, ns, dsnSecret, cliImage := setupWorkflowEnvironment(t, "midset")
@@ -203,27 +203,30 @@ func TestRecoveryMidSetFailurePreservesPrefix(t *testing.T) {
 
 	badRevision := fixtureRevision{
 		Name:       "0002_bad_gadgets",
-		VersionDir: "v1.1.0",
+		VersionDir: "v1.0.0",
 		UpSQL:      "CREATE TABLE gadgets (id int);\nSELECT 1/0;\n",
 		DownSQL:    "DROP TABLE gadgets;\n",
 	}
+	afterRevision := fixtureRevision{
+		Name:       "0003_after_gadgets",
+		VersionDir: "v1.0.0",
+		UpSQL:      "CREATE TABLE after_gadgets (id bigserial PRIMARY KEY);\n",
+		DownSQL:    "DROP TABLE after_gadgets;\n",
+	}
 	g.Expect(createCatalogueConfigMap(ctx, ns, "catalogue-v1", "v1.0.0",
-		[]fixtureRevision{widgetRevision})).To(Succeed())
+		[]fixtureRevision{widgetRevision, badRevision, afterRevision})).To(Succeed())
 	g.Expect(applyMigraineRelease(ctx, NewMigraineRelease(Fixture{
 		Namespace: ns, Name: releaseName, Tag: "v1.0.0",
 		DSNSecretName: dsnSecret, ConfigMapName: "catalogue-v1", MigraineImage: cliImage,
 	}))).To(Succeed())
-	first := waitForFreshReleaseApplied(ctx, g, ns, releaseName, "", "")
 
-	g.Expect(createCatalogueConfigMap(ctx, ns, "catalogue-v2", "v1.1.0",
-		[]fixtureRevision{widgetRevision, badRevision, postIndexRevision})).To(Succeed())
-	g.Expect(patchWorkflowRelease(ctx, ns, releaseName,
-		`{"spec":{"tag":"v1.1.0","source":{"configMapRef":{"name":"catalogue-v2"}}}}`)).To(Succeed())
-	failed, logs := waitForReleaseFailure(ctx, g, ns, releaseName, string(first.Status.Attempt.JobUID))
-	assertLastSuccessPreserved(g, failed, first)
+	failed, logs := waitForReleaseFailure(ctx, g, ns, releaseName, "")
+	g.Expect(failed.Status.CurrentTag).To(BeEmpty(),
+		"first-run failure must not claim a last-successful tag")
 	g.Expect(logs).To(ContainSubstring("0002_bad_gadgets"))
+	assertTableExists(ctx, g, ns, "widgets")
 	assertTableMissing(ctx, g, ns, "gadgets")
-	assertTableMissing(ctx, g, ns, "sprockets")
+	assertTableMissing(ctx, g, ns, "after_gadgets")
 	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
 		"0001_create_widgets": "v1.0.0",
 	})
