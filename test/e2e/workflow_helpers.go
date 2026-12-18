@@ -389,6 +389,34 @@ func activeRevisionNames(rows []Revision) []string {
 	return names
 }
 
+// checkAppliedPostgresState verifies that a no-op reconcile left the real
+// PostgreSQL schema and the exact active revision set untouched.
+func checkAppliedPostgresState(
+	existingTables map[string]bool, rows []Revision, wantTables []string, wantRevisions map[string]string,
+) error {
+	for _, table := range wantTables {
+		if !existingTables[table] {
+			return fmt.Errorf("expected table %q to exist in PostgreSQL", table)
+		}
+	}
+	return assertRevisionSet(rows, wantRevisions)
+}
+
+func assertAppliedPostgresState(
+	ctx context.Context, g gomega.Gomega, namespace string, wantTables []string, wantRevisions map[string]string,
+) {
+	existing := make(map[string]bool, len(wantTables))
+	for _, table := range wantTables {
+		out, err := queryPostgres(ctx, namespace,
+			fmt.Sprintf("SELECT COALESCE(to_regclass('public.%s')::text, '');", table))
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		existing[table] = strings.TrimSpace(out) == table
+	}
+	rows, err := QueryRevisionState(ctx)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(checkAppliedPostgresState(existing, rows, wantTables, wantRevisions)).To(gomega.Succeed())
+}
+
 func assertRevisionSet(rows []Revision, want map[string]string) error {
 	active := activeRevisions(rows)
 	if len(active) != len(want) {

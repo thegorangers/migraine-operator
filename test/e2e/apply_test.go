@@ -98,6 +98,11 @@ func TestApplyFreshNoOpAndSequentialReleases(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(jobs).To(HaveLen(1), "no-op reconcile must not create a second Job")
 
+	t.Log("verifying the no-op reconcile left the PostgreSQL schema and active revisions untouched")
+	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
+		"0001_create_widgets": "v1.0.0",
+	})
+
 	t.Log("deploying the second sequential release v1.1.0")
 	g.Expect(createCatalogueConfigMap(ctx, ns, "catalogue-v2", "v1.1.0",
 		[]fixtureRevision{widgetRevision, gadgetRevision})).To(Succeed())

@@ -118,6 +118,33 @@ func TestCatalogueUnit_ActiveRevisionFiltering(t *testing.T) {
 	require.Equal(t, []string{"0001_create_widgets"}, activeRevisionNames(rows))
 }
 
+func TestCatalogueUnit_PostNoOpStateCheckDetectsMutation(t *testing.T) {
+	deleted := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	wantTables := []string{"widgets"}
+	wantRevisions := map[string]string{"0001_create_widgets": "v1.0.0"}
+	intact := []Revision{{ID: "1", Tag: "v1.0.0", Name: "0001_create_widgets"}}
+
+	require.NoError(t, checkAppliedPostgresState(
+		map[string]bool{"widgets": true}, intact, wantTables, wantRevisions))
+
+	t.Run("TableDroppedDuringNoOp", func(t *testing.T) {
+		require.Error(t, checkAppliedPostgresState(map[string]bool{}, intact, wantTables, wantRevisions))
+	})
+	t.Run("RevisionSoftDeletedDuringNoOp", func(t *testing.T) {
+		rows := []Revision{{ID: "1", Tag: "v1.0.0", Name: "0001_create_widgets", DeletedAt: &deleted}}
+		require.Error(t, checkAppliedPostgresState(map[string]bool{"widgets": true}, rows, wantTables, wantRevisions))
+	})
+	t.Run("UnexpectedRevisionAppliedDuringNoOp", func(t *testing.T) {
+		rows := append(append([]Revision(nil), intact...),
+			Revision{ID: "2", Tag: "v1.1.0", Name: "0002_create_gadgets"})
+		require.Error(t, checkAppliedPostgresState(map[string]bool{"widgets": true}, rows, wantTables, wantRevisions))
+	})
+	t.Run("RevisionTagRewrittenDuringNoOp", func(t *testing.T) {
+		rows := []Revision{{ID: "1", Tag: "v1.1.0", Name: "0001_create_widgets"}}
+		require.Error(t, checkAppliedPostgresState(map[string]bool{"widgets": true}, rows, wantTables, wantRevisions))
+	})
+}
+
 func untarAll(t *testing.T, raw []byte) map[string]string {
 	t.Helper()
 	out := make(map[string]string)
