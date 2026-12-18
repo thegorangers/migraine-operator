@@ -30,6 +30,15 @@ jobs:
           fi
           git archive --format=tar refs/tags/v1.6.0 > /dev/null
 
+      # The real-PostgreSQL scenarios build the migration image from the exact
+      # CLI commit pinned in MIGRAINE_CLI_REF (Makefile) and verify its HEAD.
+      - name: Checkout pinned migraine CLI source
+        uses: actions/checkout@v6
+        with:
+          repository: thegorangers/migraine
+          ref: a7d1d4de4165785642c9b797d98628df7013033f
+          path: .ci/migraine-cli
+
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
@@ -60,7 +69,11 @@ jobs:
       #   - restricted-PSA image and ConfigMap migration Jobs (no DSN leaks)
       #   - two-replica webhook cert rotation and leader-pod loss without restart
       #   - upgrade from v1.6.0 with alpha/beta Applied, Running, and Failed releases
-      - name: Running Test e2e (subject-matter, HA rotation, and v1.6.0 upgrade)
+      #   - real-PostgreSQL apply, no-op, sequential, rollback (history/snapshot),
+      #     mixed/empty-DOWN refusal, and image/ConfigMap source workflows
+      - name: Running Test e2e (subject-matter, HA rotation, v1.6.0 upgrade, and joint PostgreSQL flows)
+        env:
+          MIGRAINE_CLI_ROOT: ${{ github.workspace }}/.ci/migraine-cli
         run: make test-e2e
 
       - name: Clean up Kind cluster on failure

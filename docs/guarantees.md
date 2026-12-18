@@ -224,11 +224,13 @@ After a forced delete, check `pg_stat_activity`, `migraine_revisions`, and
 
 ## Guarantee-to-test evidence
 
-Validated on 2026-12-17 against Operator `c487ad3`. Unit and envtest rows run
-via `make test` (which also runs `hack/test-kustomize.sh` and
-`hack/verify-docs.sh`); Kind rows run via `make test-e2e` in an isolated Kind
-cluster (4 of 4 specs passed). Additional webhook validation, archive
-retention/TTL, and failed-Job recovery tests are covered by `make test`.
+Validated on 2026-12-17 against Operator `d25fdd8` and CLI `a7d1d4d`. Unit
+and envtest rows run via `make test` (which also runs
+`hack/test-kustomize.sh` and `hack/verify-docs.sh`); Kind rows run via
+`make test-e2e` in an isolated Kind cluster (4 of 4 specs plus the joint
+PostgreSQL smoke and apply/rollback/source workflows passed). Additional
+webhook validation, archive retention/TTL, and failed-Job recovery tests are
+covered by `make test`.
 
 | ID | Contract | Limitations | Owner | Test command | Test name | Docs | Status |
 |---|---|---|---|---|---|---|---|
@@ -243,15 +245,16 @@ retention/TTL, and failed-Job recovery tests are covered by `make test`.
 
 ### Joint Kind + real PostgreSQL scenarios (not yet verified)
 
-The existing Operator e2e suite uses a stub migration image for fast lifecycle
-checks. The following real-PostgreSQL scenarios from the joint plan are
-**PENDING** and must not be treated as release evidence until their tests land
-and pass in Joint Tasks 2–5:
+The Operator e2e suite retains fast stub-image lifecycle checks alongside the
+real-PostgreSQL harness and normal-path apply/rollback/source workflows
+(JOINT-HARNESS-18 and JOINT-FLOWS-19 are **VERIFIED**). The remaining joint
+scenarios below stay **PENDING** and must not be treated as release evidence
+until their tests land and pass in Joint Tasks 4–5:
 
 | ID | Contract | Limitations | Owner | Test command | Test name | Docs | Status |
 |---|---|---|---|---|---|---|---|
-| JOINT-HARNESS-18 | Apply one revision against real PostgreSQL in Kind and verify the table plus `migraine_revisions` | Harness not implemented yet (Joint Task 2) | migraine-operator | `make test-e2e E2E_FOCUS=TestHarnessAppliesOneRevision` | `TestHarnessAppliesOneRevision` (Joint Task 2) | [Production guide](production.md) | PENDING |
-| JOINT-FLOWS-19 | Fresh/no-op/sequential apply, rollback from history vs snapshot, mixed/empty DOWN refusal, image and ConfigMap sources against real schema | Planned after harness (Joint Task 3) | migraine-operator | `make test-e2e E2E_FOCUS='Apply\|Rollback\|Sources\|Catalogue'` | `apply_test.go`, `rollback_test.go`, `sources_test.go`, `catalogue_test.go` (Joint Task 3) | [Strict CLI execution](#strict-cli-execution-and-migraine-repair) | PENDING |
+| JOINT-HARNESS-18 | Apply one revision against real PostgreSQL in Kind and verify the table plus `migraine_revisions` | Requires a pinned local CLI image (`MIGRAINE_CLI_ROOT` or pre-loaded image) and an isolated Kind cluster | migraine-operator | `make test-e2e E2E_FOCUS=TestHarnessAppliesOneRevision` | `e2e:TestHarnessAppliesOneRevision` | [Production guide](production.md) | VERIFIED |
+| JOINT-FLOWS-19 | Fresh/no-op/sequential apply, rollback from history vs snapshot, mixed/empty DOWN refusal, unknown tag and catalogue mismatch refusal, image and ConfigMap sources against real schema; repeated rollback with a new deploy ID creates a new Job | Requires `historyLimit > 0` for history-sourced rollback (otherwise falls back to the recorded snapshot); rollback refusals leave the last successful tag and archive intact | migraine-operator | `make test-e2e E2E_FOCUS='Apply\|Rollback\|Sources\|Catalogue'` | `e2e:TestApplyFreshNoOpAndSequentialReleases`, `e2e:TestRollbackFromHistoryAndRepeatedDeploy`, `e2e:TestRollbackFromSnapshot`, `e2e:TestCatalogueRollbackRefusals`, `e2e:TestSourcesImageAndConfigMap` | [Strict CLI execution](#strict-cli-execution-and-migraine-repair) | VERIFIED |
 | JOINT-FAULT-20 | Connection loss and non-transactional partial apply + `repair` against real PostgreSQL | Planned in Joint Task 4 | migraine-operator | `make test-e2e E2E_FOCUS='FaultInjection\|Recovery'` | `fault_injection_test.go`, `recovery_test.go` (Joint Task 4) | [Repair workflow](#strict-cli-execution-and-migraine-repair) | PENDING |
 | JOINT-RESTART-21 | Operator crash after Job create, Job deletion, and desired change during real PostgreSQL runs without duplicate Jobs | Planned in Joint Task 4 | migraine-operator | `make test-e2e E2E_FOCUS='Recovery\|Finalizer'` | `recovery_test.go`, `finalizer_test.go` (Joint Task 4) | [Job identity](#job-identity-adoption-and-catalogue-validation) | PENDING |
 | JOINT-UPGRADE-22 | Upgrade Operator `v1.6.0` + previous CLI tracking schema on an existing PostgreSQL database | Planned in Joint Task 4 | migraine-operator | `make test-e2e E2E_FOCUS='Upgrade'` | `upgrade_test.go` (Joint Task 4) | [Upgrade guide](upgrade.md) | PENDING |
