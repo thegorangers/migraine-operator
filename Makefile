@@ -101,7 +101,7 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
 		OPERATOR_IMG=$(OPERATOR_IMG) MIGRAINE_IMG=$(MIGRAINE_IMG) MIGRAINE_CLI_ROOT=$(MIGRAINE_CLI_ROOT) \
 		MIGRAINE_CLI_REF=$(MIGRAINE_CLI_REF) KUBECACHEDIR="$$cache_dir" \
-		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=25m \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=40m \
 		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',) || status=$$?; \
 	marker="$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)"; \
 	if [ -f "$$marker" ]; then \

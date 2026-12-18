@@ -12,7 +12,9 @@ jobs:
   test-e2e:
     name: Run on Ubuntu
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Joint failure-injection, recovery, HA, and upgrade scenarios extend
+    # the Kind + real-PostgreSQL suite beyond the original 30m budget.
+    timeout-minutes: 45
     steps:
       - name: Clone the code
         uses: actions/checkout@v6
@@ -71,6 +73,8 @@ jobs:
       #   - upgrade from v1.6.0 with alpha/beta Applied, Running, and Failed releases
       #   - real-PostgreSQL apply, no-op, sequential, rollback (history/snapshot),
       #     mixed/empty-DOWN refusal, and image/ConfigMap source workflows
+      #   - connection-loss fault injection + repair, operator crash/Job deletion,
+      #     finalizer/force-delete, HA during live migration, and CLI schema upgrade
       - name: Running Test e2e (subject-matter, HA rotation, v1.6.0 upgrade, and joint PostgreSQL flows)
         env:
           MIGRAINE_CLI_ROOT: ${{ github.workspace }}/.ci/migraine-cli

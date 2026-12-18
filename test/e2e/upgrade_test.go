@@ -20,18 +20,26 @@ limitations under the License.
 package e2e
 
 import (
+	"archive/tar"
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	v1 "github.com/thegorangers/migraine-operator/api/v1"
 	"github.com/thegorangers/migraine-operator/test/utils"
 )
 
@@ -590,4 +598,204 @@ func captureRelease(g Gomega, name, apiVersion string) releaseSnapshot {
 		}
 	}
 	return snap
+}
+
+const (
+	previousCLIVersion = "v1.3.0"
+	previousCLIImage   = "migraine-e2e-cli:v1.3.0"
+)
+
+type revisionSnapshot struct {
+	ID       string `json:"id"`
+	Tag      string `json:"tag"`
+	Name     string `json:"name"`
+	Checksum string `json:"checksum"`
+	DownSQL  string `json:"down_sql"`
+}
+
+// TestUpgradePreviousCLITrackingSchema applies v1.0.0 with the previous CLI
+// (v1.3.0, whose tracking schema predates migraine_repair_operations), then
+// upgrades the release to the candidate CLI on the same live PostgreSQL
+// database and verifies the existing revision history is preserved.
+func TestUpgradePreviousCLITrackingSchema(t *testing.T) {
+	g := NewWithT(t)
+	ctx, ns, dsnSecret, currentCLI := setupWorkflowEnvironment(t, "upgrade-cli")
+	const releaseName = "upgrade-cli"
+	defer func() {
+		if t.Failed() {
+			t.Logf("CLI tracking-schema upgrade diagnostics:\n%s", reportHarnessFailure(ctx, ns, releaseName))
+		}
+	}()
+
+	cliRoot := os.Getenv("MIGRAINE_CLI_ROOT")
+	if cliRoot == "" {
+		t.Skip("MIGRAINE_CLI_ROOT is required to build the previous v1.3.0 CLI image")
+	}
+	buildPreviousCLIImage(ctx, g, cliRoot)
+
+	g.Expect(createLegacyCatalogueConfigMap(ctx, ns, "catalogue-v1", []fixtureRevision{widgetRevision})).To(Succeed())
+	g.Expect(setDeployIDConfigMap(ctx, ns, releaseName, "deploy-1", "v1.0.0")).To(Succeed())
+	release := newWorkflowRelease(ns, releaseName, "catalogue-v1", dsnSecret, previousCLIImage, nil)
+	release.Spec.MigrationTagFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef{
+		Name: releaseName + "-deploy-id", Key: migrationTagConfigMapKey,
+	}}
+	g.Expect(applyMigraineRelease(ctx, release)).To(Succeed())
+	first := waitForFreshReleaseApplied(ctx, g, ns, releaseName, "", "deploy-1")
+	assertReleaseJobIdentity(ctx, g, first)
+
+	// The v1.3.0 tracking schema has migraine_revisions but no repair journal.
+	regclass, err := queryPostgres(ctx, ns,
+		"SELECT COALESCE(to_regclass('public.migraine_repair_operations')::text, '');")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(strings.TrimSpace(regclass)).To(BeEmpty(), "v1.3.0 must not have created the repair journal yet")
+	beforeRows := queryRevisionSnapshots(ctx, g, ns)
+	g.Expect(beforeRows).To(HaveLen(1))
+	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
+		"0001_create_widgets": "v1.0.0",
+	})
+
+	// Upgrade the release to the candidate CLI and apply v1.1.0 on the same DB.
+	g.Expect(createCatalogueConfigMap(ctx, ns, "catalogue-v2", "v1.1.0",
+		[]fixtureRevision{widgetRevision, gadgetRevision})).To(Succeed())
+	g.Expect(setDeployIDConfigMap(ctx, ns, releaseName, "deploy-2", "v1.1.0")).To(Succeed())
+	patch := fmt.Sprintf(`{"spec":{"tag":"v1.1.0","migraineImage":%q,`+
+		`"source":{"configMapRef":{"name":"catalogue-v2"}}}}`, currentCLI)
+	g.Expect(patchWorkflowRelease(ctx, ns, releaseName, patch)).To(Succeed())
+	second := waitForFreshReleaseApplied(ctx, g, ns, releaseName, first.Status.Attempt.JobName, "deploy-2")
+	g.Expect(second.UID).To(Equal(first.UID))
+	g.Expect(second.Finalizers).To(ContainElement(migrationFinalizer))
+
+	regclass, err = queryPostgres(ctx, ns,
+		"SELECT COALESCE(to_regclass('public.migraine_repair_operations')::text, '');")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(strings.TrimSpace(regclass)).To(Equal("migraine_repair_operations"),
+		"candidate CLI must create the repair journal table on the pre-existing DB")
+
+	afterRows := queryRevisionSnapshots(ctx, g, ns)
+	g.Expect(afterRows).To(HaveLen(2))
+	for _, old := range beforeRows {
+		var found *revisionSnapshot
+		for i := range afterRows {
+			if afterRows[i].Name == old.Name {
+				found = &afterRows[i]
+			}
+		}
+		g.Expect(found).NotTo(BeNil(), "pre-upgrade revision %s was lost", old.Name)
+		g.Expect(*found).To(Equal(old), "pre-upgrade revision row must remain byte-for-byte intact")
+	}
+	assertAppliedPostgresState(ctx, g, ns, []string{"widgets", "gadgets"}, map[string]string{
+		"0001_create_widgets": "v1.0.0",
+		"0002_create_gadgets": "v1.1.0",
+	})
+
+	// The upgraded schema supports repair list and a normal rollback using the
+	// preserved history/down_sql.
+	out, err := runMigraineCLIJob(ctx, ns, "repair-list-post-upgrade", currentCLI, dsnSecret, "repair", "list")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(strings.TrimSpace(out)).To(Equal("No unresolved repair operations."))
+
+	// Create a v1.0.0 rollback catalogue with the modern top-level version
+	// field and drop migrationTagFrom atomically, so no intermediate Job runs
+	// from mixed ConfigMap/spec inputs (deployId stays unchanged).
+	g.Expect(createCatalogueConfigMap(ctx, ns, "catalogue-v1-rollback", "v1.0.0",
+		[]fixtureRevision{widgetRevision})).To(Succeed())
+	g.Expect(patchWorkflowRelease(ctx, ns, releaseName,
+		`{"spec":{"tag":"v1.0.0","migrationTagFrom":null,`+
+			`"source":{"configMapRef":{"name":"catalogue-v1-rollback"}}}}`)).To(Succeed())
+	rolledBack := waitForFreshReleaseApplied(ctx, g, ns, releaseName, second.Status.Attempt.JobName, "deploy-2")
+	logs, err := jobContainerLogs(ctx, ns, rolledBack.Status.Attempt.JobName)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(assertRollbackSource(logs, "0002_create_gadgets", "history")).To(Succeed())
+	assertTableMissing(ctx, g, ns, "gadgets")
+	assertAppliedPostgresState(ctx, g, ns, []string{"widgets"}, map[string]string{
+		"0001_create_widgets": "v1.0.0",
+	})
+	assertNoDSNLeak(ctx, g, ns, releaseName, dsnSecret)
+}
+
+func buildPreviousCLIImage(ctx context.Context, g Gomega, cliRoot string) {
+	sha, err := gitOutput(ctx, cliRoot, "rev-parse", "--verify", "refs/tags/"+previousCLIVersion+"^{commit}")
+	g.Expect(err).NotTo(HaveOccurred())
+	workDir, err := os.MkdirTemp("", "migraine-cli-prev-*")
+	g.Expect(err).NotTo(HaveOccurred())
+	defer func() { _ = os.RemoveAll(workDir) }()
+
+	srcDir := filepath.Join(workDir, "src")
+	g.Expect(os.MkdirAll(srcDir, 0o755)).To(Succeed())
+	archiveCmd := exec.CommandContext(ctx, "git", "-C", cliRoot, "archive", previousCLIVersion)
+	tarCmd := exec.CommandContext(ctx, "tar", "-xf", "-", "-C", srcDir)
+	pipe, err := archiveCmd.StdoutPipe()
+	g.Expect(err).NotTo(HaveOccurred())
+	tarCmd.Stdin = pipe
+	g.Expect(archiveCmd.Start()).To(Succeed())
+	g.Expect(tarCmd.Start()).To(Succeed())
+	g.Expect(archiveCmd.Wait()).To(Succeed())
+	g.Expect(tarCmd.Wait()).To(Succeed())
+
+	binPath := filepath.Join(workDir, "migraine")
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-ldflags=-s -w", "-o", binPath, "./cmd/cli")
+	build.Dir = srcDir
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	_, err = runCommand(build)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	dockerCtx := filepath.Join(workDir, "docker")
+	g.Expect(os.MkdirAll(dockerCtx, 0o755)).To(Succeed())
+	g.Expect(os.Rename(binPath, filepath.Join(dockerCtx, "migraine"))).To(Succeed())
+	dockerfile := "FROM alpine:3.21\nLABEL " + ociRevisionLabel + "=" + sha + "\n" +
+		"COPY migraine /usr/local/bin/migraine\nUSER 65532:65532\nENTRYPOINT [\"/usr/local/bin/migraine\"]\n"
+	g.Expect(os.WriteFile(filepath.Join(dockerCtx, "Dockerfile"), []byte(dockerfile), 0o644)).To(Succeed())
+	_, err = runCommand(exec.CommandContext(ctx, "docker", "build", "-q", "-t", previousCLIImage, dockerCtx))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(utils.LoadImageToKindClusterWithName(previousCLIImage)).To(Succeed())
+}
+
+// createLegacyCatalogueConfigMap packs the pre-v1.0 changelog layout (only
+// `revisions:`, no top-level `version:` field) produced by older CLI releases.
+func createLegacyCatalogueConfigMap(ctx context.Context, ns, name string, revisions []fixtureRevision) error {
+	var changelog strings.Builder
+	changelog.WriteString("revisions:\n")
+	files := map[string]string{}
+	for _, rev := range revisions {
+		upPath := rev.VersionDir + "/" + rev.Name + ".up.sql"
+		downPath := rev.VersionDir + "/" + rev.Name + ".down.sql"
+		files[upPath] = rev.UpSQL
+		files[downPath] = rev.DownSQL
+		fmt.Fprintf(&changelog, "  - name: %s\n    hash:\n      up: %s\n      down: %s\n",
+			rev.Name, calcH2([]byte(rev.UpSQL)), calcH2([]byte(rev.DownSQL)))
+	}
+	files["changelog.yml"] = changelog.String()
+
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for path, body := range files {
+		gErr := tw.WriteHeader(&tar.Header{
+			Typeflag: tar.TypeReg, Name: path, Mode: 0o644, Size: int64(len(body)),
+		})
+		if gErr != nil {
+			return gErr
+		}
+		if _, gErr := tw.Write([]byte(body)); gErr != nil {
+			return gErr
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return applyK8sObject(ctx, ns, &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Data:       map[string]string{migrationsTarKey: base64.StdEncoding.EncodeToString(buf.Bytes())},
+	})
+}
+
+func queryRevisionSnapshots(ctx context.Context, g Gomega, ns string) []revisionSnapshot {
+	out, err := queryPostgres(ctx, ns, `SELECT COALESCE(json_agg(row_to_json(r) ORDER BY created_at), '[]'::json) FROM (
+		SELECT id::text, tag, name, checksum, COALESCE(down_sql, '') AS down_sql, created_at
+		FROM migraine_revisions WHERE deleted_at IS NULL
+	) r;`)
+	g.Expect(err).NotTo(HaveOccurred())
+	var rows []revisionSnapshot
+	g.Expect(json.Unmarshal([]byte(strings.TrimSpace(out)), &rows)).To(Succeed())
+	return rows
 }
