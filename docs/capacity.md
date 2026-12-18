@@ -144,3 +144,7 @@ first if cardinality ever becomes a concern.
 
 Behaviour with several thousand releases. Everything above is linear in the
 measured range, but nothing was run past 500.
+
+For single-release catalogue sizes of 100, 500 and 1000 revisions and real
+31-minute `MigrationRunningLong` observability, see
+[Performance baseline](performance-baseline.md).
