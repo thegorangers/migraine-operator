@@ -59,10 +59,19 @@ test: manifests generate fmt vet setup-envtest kustomize ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	./hack/test-kustomize.sh
 	./hack/verify-docs.sh
+	./hack/test-gitleaks.sh
 
 .PHONY: verify-docs
 verify-docs: ## Verify documentation examples, referenced commands, links, and condition reasons.
 	./hack/verify-docs.sh
+
+.PHONY: scan-secrets
+scan-secrets: gitleaks ## Scan full Git history (--all) and current tree with pinned, checksum-verified Gitleaks (redacted).
+	./hack/scan-secrets.sh
+
+.PHONY: test-gitleaks
+test-gitleaks: gitleaks ## Run positive and negative Gitleaks detection/redaction fixtures.
+	./hack/test-gitleaks.sh
 
 .PHONY: test-release-verification
 test-release-verification: ## Run positive and negative candidate-verification fixtures.
@@ -299,6 +308,12 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
 GOLANGCI_LINT_VERSION ?= v2.12.2
 GOVULNCHECK_VERSION ?= v1.7.0
 GOVULNCHECK ?= $(LOCALBIN)/govulncheck
+GITLEAKS_VERSION ?= v8.30.1
+GITLEAKS ?= $(LOCALBIN)/gitleaks
+
+.PHONY: gitleaks
+gitleaks: ## Install pinned, checksum-verified Gitleaks CLI locally if necessary.
+	@GITLEAKS_VERSION="$(GITLEAKS_VERSION:v%=%)" ./hack/install-gitleaks.sh "$(LOCALBIN)" >/dev/null
 
 RELEASE_DRY_RUN_TAG ?= v2.0.0-rc.1
 RELEASE_DRY_RUN_DIR ?=
