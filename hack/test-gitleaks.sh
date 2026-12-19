@@ -85,41 +85,70 @@ fi
 git -C "$FIXTURE" reset -q -- dummy.key
 rm -f "$FIXTURE/dummy.key"
 
+# 5–6. Index-vs-worktree divergence in a FRESH repository with a single clean
+#      commit and a separate report dir, so no earlier fixture exists in any
+#      reachable ref and old reports cannot mask a missing tree finding.
+INDEX_REPO="$TMP_DIR/index-repo"
+INDEX_REPORTS="$TMP_DIR/index-reports"
+mkdir -p "$INDEX_REPO" "$INDEX_REPORTS"
+git -C "$INDEX_REPO" init -q
+git -C "$INDEX_REPO" config user.email "test@example.invalid"
+git -C "$INDEX_REPO" config user.name "Gitleaks Test"
+printf 'clean\n' > "$INDEX_REPO/README.txt"
+git -C "$INDEX_REPO" add README.txt
+git -C "$INDEX_REPO" commit -qm "clean baseline"
+[[ "$(git -C "$INDEX_REPO" rev-list --all --count)" == "1" ]] \
+  || fail "index-divergence repo must start with exactly one clean commit"
+
+assert_clean_history_and_redacted_tree() {
+  local token=$1 expected_rule=$2 out=$3 label=$4
+  [[ "$out" != *"$token"* ]] || fail "raw token leaked to stdout/stderr in $label"
+  if grep -qF "$token" "$INDEX_REPORTS/history.json" "$INDEX_REPORTS/history.sarif" \
+       "$INDEX_REPORTS/tree.json" "$INDEX_REPORTS/tree.sarif"; then
+    fail "raw token leaked into a report in $label"
+  fi
+  grep -q '^\[\]' "$INDEX_REPORTS/history.json" \
+    || fail "$label must fail on the index tree, not history: history.json was not empty"
+  grep -qF "\"$expected_rule\"" "$INDEX_REPORTS/tree.json" \
+    || fail "$label tree.json missing expected finding rule '$expected_rule'"
+  grep -q 'REDACTED' "$INDEX_REPORTS/tree.json" \
+    || fail "$label tree.json was not redacted"
+}
+
 # 5. Staged secret then cleaned ONLY in the worktree: the index blob still
 #    contains the token and must be scanned, not the clean worktree copy.
 STAGED_PAT="${TOKEN_PREFIX}""B8e4L1m6N3p9""Q2r5S8t1U4v7""W0x3Y6z9A2b5""C7d4E1"
-printf 'token=%s\n' "$STAGED_PAT" > "$FIXTURE/staged-clean.txt"
-git -C "$FIXTURE" add staged-clean.txt
-printf 'token=cleaned-in-worktree-only\n' > "$FIXTURE/staged-clean.txt"
+printf 'token=%s\n' "$STAGED_PAT" > "$INDEX_REPO/staged-clean.txt"
+git -C "$INDEX_REPO" add staged-clean.txt
+printf 'token=cleaned-in-worktree-only\n' > "$INDEX_REPO/staged-clean.txt"
+! grep -qF "$STAGED_PAT" "$INDEX_REPO/staged-clean.txt" \
+  || fail "test 5 setup: worktree copy should be clean"
+git -C "$INDEX_REPO" show :staged-clean.txt | grep -qF "$STAGED_PAT" \
+  || fail "test 5 setup: staged index blob should contain the token"
 set +e
-index_out=$(cd "$FIXTURE" && "$SCANNER" --log-opts="HEAD" --report-dir "$REPORTS" 2>&1)
+index_out=$(cd "$INDEX_REPO" && "$SCANNER" --log-opts="HEAD" --report-dir "$INDEX_REPORTS" 2>&1)
 index_rc=$?
 set -e
 (( index_rc == 1 )) || fail "staged secret cleaned only in worktree was not rejected (exit $index_rc): $index_out"
-[[ "$index_out" != *"$STAGED_PAT"* ]] || fail "raw staged dummy PAT leaked to stdout/stderr"
-if grep -qF "$STAGED_PAT" "$REPORTS/tree.json" "$REPORTS/tree.sarif"; then
-  fail "raw staged dummy PAT leaked into tree report"
-fi
-grep -q 'REDACTED' "$REPORTS/tree.json" || fail "staged-divergence tree.json was not redacted"
-git -C "$FIXTURE" reset -q -- staged-clean.txt
-rm -f "$FIXTURE/staged-clean.txt"
+assert_clean_history_and_redacted_tree "$STAGED_PAT" "github-pat" "$index_out" "staged-clean"
 
 # 6. Staged secret then deleted ONLY from the worktree (unstaged deletion):
 #    the staged blob remains in the index and must still fail the scan.
 STAGED_SLACK="xoxb-987654321098-""9876543210987-""ZyXwVuTs""RqPoNmLk""JiHgFeDc"
-printf 'slack_token = %s\n' "$STAGED_SLACK" > "$FIXTURE/staged-deleted.txt"
-git -C "$FIXTURE" add staged-deleted.txt
-rm -f "$FIXTURE/staged-deleted.txt"
+printf 'slack_token = %s\n' "$STAGED_SLACK" > "$INDEX_REPO/staged-deleted.txt"
+git -C "$INDEX_REPO" add staged-deleted.txt
+rm -f "$INDEX_REPO/staged-deleted.txt"
+[[ ! -e "$INDEX_REPO/staged-deleted.txt" ]] || fail "test 6 setup: worktree file should be deleted"
+git -C "$INDEX_REPO" ls-files --cached -- staged-deleted.txt | grep -qxF "staged-deleted.txt" \
+  || fail "test 6 setup: deleted file should still be staged in the index"
+git -C "$INDEX_REPO" show :staged-deleted.txt | grep -qF "$STAGED_SLACK" \
+  || fail "test 6 setup: staged index blob should still contain the token"
 set +e
-deleted_out=$(cd "$FIXTURE" && "$SCANNER" --log-opts="HEAD" --report-dir "$REPORTS" 2>&1)
+deleted_out=$(cd "$INDEX_REPO" && "$SCANNER" --log-opts="HEAD" --report-dir "$INDEX_REPORTS" 2>&1)
 deleted_rc=$?
 set -e
 (( deleted_rc == 1 )) || fail "unstaged deletion of staged secret was not rejected (exit $deleted_rc): $deleted_out"
-[[ "$deleted_out" != *"$STAGED_SLACK"* ]] || fail "raw unstaged-deleted token leaked to stdout/stderr"
-if grep -qF "$STAGED_SLACK" "$REPORTS/tree.json" "$REPORTS/tree.sarif"; then
-  fail "raw unstaged-deleted token leaked into tree report"
-fi
-git -C "$FIXTURE" reset -q -- staged-deleted.txt
+assert_clean_history_and_redacted_tree "$STAGED_SLACK" "slack-bot-token" "$deleted_out" "unstaged-delete"
 
 # 7. Static workflow contract: full history, official CLI only (no Gitleaks
 #    Action license dependency), and redacted artifacts uploaded on failure.
