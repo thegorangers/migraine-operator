@@ -18,9 +18,9 @@ CI sets `migrationTag=v0.0.1` → operator detects change → CLI reads `down_sq
 
 ### Rollback-retry safety
 
-When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId | migraineImage)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
+When rollback is performed by **re-running** an older CI pipeline (same commit/tag as the previous baseline deploy), the Job name is derived from `sha256(tag | migrationTag | migrationsHash | deployId | migraineImage | sourceIdentity)`. Without `deployId`, the retry would compute the same hash as the baseline completed Job and the operator would adopt it instead of re-running migraine — leaving the DB forward of the desired state. Wiring `deployIdFrom` to a per-job nonce (new `CI_JOB_ID` on every retry) forces a fresh Job and lets migraine execute the `down_sql` rollback.
 
-`deployIdFrom` is optional for backward compatibility: if unset or the ConfigMap key resolves to an empty value, the operator falls back to the pre-v0.8.4 deterministic hashing.
+`deployIdFrom` is optional for backward compatibility: when unset, the operator hashes without a nonce. Once configured, a ConfigMap read error or a missing/empty key **fails closed** (the release enters `Failed`/`ConfigMapNotFound`, preserves the active or failed `status.attempt`, and never creates a Job without the nonce).
 
 ## Production guarantees and operations
 
@@ -243,9 +243,9 @@ leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 |-------|-------------|
 | `tagFrom` | ConfigMap key with image tag (set by CI) |
 | `migrationTagFrom` | ConfigMap key with migration changelog version (for `--tag`). Enables rollback |
-| `deployIdFrom` | ConfigMap key with per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`). Mixed into Job name hash so CI retries produce fresh Jobs. Optional; empty value keeps pre-v0.8.4 hashing |
+| `deployIdFrom` | ConfigMap key with per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`). Mixed into Job name hash so CI retries produce fresh Jobs. Optional; when set, a missing ConfigMap or empty/missing key fails closed without creating a Job |
 | `source.configMapRef` | ConfigMap with migration files (tar+base64, uploaded by CI) |
-| `source.image` + `source.path` | Alternative: copy migrations from app image |
+| `source.image` + `source.path` | Alternative: copy migrations from app image. Resolved image + path form `status.attempt.sourceIdentity` and the Job hash, so changing either with the same tag starts a new Job |
 | `dsn.secretRef` | Secret with database connection string |
 | `migraineImage` | migraine CLI image (default: `ghcr.io/thegorangers/migraine:alpine`; pin a released CLI tag in production) |
 | `imagePullSecrets` | Registry credentials |
@@ -258,7 +258,7 @@ leadership, etcd has lost quorum — escalate to cluster admin, not to migraine.
 | `currentTag` | Image tag of the last **successful** run (unchanged on failure) |
 | `currentMigrationTag` | Migration tag of the last **successful** run |
 | `migrationsHash` | SHA-256 of the last **successful** migrations ConfigMap; selects the rollback archive |
-| `attempt` | Immutable snapshot (`tag`, `migrationTag`, `migrationsHash`, `deployId`, `migraineImage`, `jobName`, `jobUID`) of the active or last observed Job — including failed runs |
+| `attempt` | Immutable snapshot (`tag`, `migrationTag`, `migrationsHash`, `deployId`, `migraineImage`, `sourceIdentity`, `jobName`, `jobUID`) of the active or last observed Job — including failed runs |
 | `jobName` / `observedJobUID` | Name and UID of the current/last migration Job (mirror `attempt`) |
 | `archiveError` | Non-empty when archiving the migration catalogue failed; the migration itself still proceeds |
 | `conditions[Ready]` | Standard K8s condition (`reason`, `message`, `observedGeneration`) for Flux/ArgoCD health and `kubectl get` |

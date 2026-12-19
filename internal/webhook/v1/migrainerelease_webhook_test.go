@@ -17,8 +17,12 @@ limitations under the License.
 package v1
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
@@ -117,6 +121,68 @@ var _ = Describe("MigraineRelease Webhook", func() {
 			Expect(defaulter.Default(ctx, obj)).To(Succeed())
 			Expect(obj.Spec.Source.Path).To(BeEmpty())
 		})
+	})
+
+	Context("Admission rules across every served version", func() {
+		It("registers mutating and validating rules for v1, v1alpha1, and v1beta1", func() {
+			var mut admissionv1.MutatingWebhookConfiguration
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "mutating-webhook-configuration"}, &mut)).To(Succeed())
+			var val admissionv1.ValidatingWebhookConfiguration
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "validating-webhook-configuration"}, &val)).To(Succeed())
+			for _, rule := range append(mut.Webhooks[0].Rules, val.Webhooks[0].Rules...) {
+				Expect(rule.APIVersions).To(ConsistOf("v1", "v1alpha1", "v1beta1"))
+			}
+		})
+
+		for _, apiVersion := range []string{"migraine.gorangers.dev/v1", "migraine.gorangers.dev/v1beta1", "migraine.gorangers.dev/v1alpha1"} {
+			It("rejects invalid creates and DSN secret renames through "+apiVersion, func() {
+				newObj := func(name string, spec map[string]any) *unstructured.Unstructured {
+					return &unstructured.Unstructured{Object: map[string]any{
+						"apiVersion": apiVersion,
+						"kind":       "MigraineRelease",
+						"metadata":   map[string]any{"name": name, "namespace": "default"},
+						"spec":       spec,
+					}}
+				}
+				baseSpec := map[string]any{
+					"tag":    "v1.0.0",
+					"source": map[string]any{"image": "foo:v1"},
+					"dsn":    map[string]any{"secretRef": map[string]any{"name": "db", "key": "dsn"}},
+				}
+				invalid := map[string]any{
+					"tag": "v1.0.0",
+					"source": map[string]any{
+						"image":        "foo:v1",
+						"configMapRef": map[string]any{"name": "src"},
+					},
+					"dsn": map[string]any{"secretRef": map[string]any{"name": "db", "key": "dsn"}},
+				}
+				err := k8sClient.Create(ctx, newObj("bad-source", invalid))
+				Expect(err).To(MatchError(ContainSubstring("mutually exclusive")), apiVersion)
+
+				noTag := map[string]any{
+					"source": map[string]any{"image": "foo:v1"},
+					"dsn":    map[string]any{"secretRef": map[string]any{"name": "db", "key": "dsn"}},
+				}
+				err = k8sClient.Create(ctx, newObj("no-tag", noTag))
+				Expect(err).To(MatchError(ContainSubstring("tag")), apiVersion)
+
+				valid := newObj("valid-"+strings.TrimPrefix(apiVersion, "migraine.gorangers.dev/"), baseSpec)
+				Expect(k8sClient.Create(ctx, valid)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, valid) })
+				// Confirm defaulting ran through the mutating webhook for this served version.
+				specMap, found, _ := unstructured.NestedMap(valid.Object, "spec")
+				Expect(found).To(BeTrue())
+				Expect(specMap["source"]).To(HaveKeyWithValue("path", "/migrations"))
+
+				renamed := valid.DeepCopy()
+				specMap, _, _ = unstructured.NestedMap(renamed.Object, "spec")
+				specMap["dsn"] = map[string]any{"secretRef": map[string]any{"name": "other-db", "key": "dsn"}}
+				_ = unstructured.SetNestedMap(renamed.Object, specMap, "spec")
+				err = k8sClient.Update(ctx, renamed)
+				Expect(err).To(MatchError(ContainSubstring("immutable")), apiVersion)
+			})
+		}
 	})
 
 	Context("Served alpha and beta versions through the v1 hub", func() {

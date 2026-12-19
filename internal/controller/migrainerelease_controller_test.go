@@ -84,26 +84,14 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 
 	// Pre-existing Job with the deterministic name the reconcile will compute.
 	// No migrationsHash for image-source release, so hash input is "v1.2.0||".
-	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage)
-	existingJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      existingName,
-			Namespace: release.Namespace,
-			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
-			Annotations: map[string]string{
-				annotationRunFingerprint: migrationRunFingerprint(migrav1.MigrationAttemptStatus{
-					Tag:           release.Spec.Tag,
-					MigraineImage: release.Spec.MigraineImage,
-				}),
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+	existingName := migrationJobName(release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source))
+	existingJob := buildMigrationJob(release, "", existingName, "")
+	existingJob.Annotations = map[string]string{
+		annotationRunFingerprint: migrationRunFingerprint(migrav1.MigrationAttemptStatus{
+			Tag:            release.Spec.Tag,
+			MigraineImage:  release.Spec.MigraineImage,
+			SourceIdentity: resolvedSourceIdentity(release.Spec.Source),
+		}),
 	}
 
 	scheme := newScheme()
@@ -140,14 +128,14 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicAndBounded(t *testing.T) {
-	n1 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
-	n2 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img")
+	n1 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img", "")
+	n2 := migrationJobName("payments-service", "abc123", "v0.0.2", "sha256:deadbeef", "", "img", "")
 	assert.Equal(t, n1, n2, "same inputs must yield same name")
 
-	n3 := migrationJobName("payments-service", "abc123", "v0.0.3", "sha256:deadbeef", "", "img")
+	n3 := migrationJobName("payments-service", "abc123", "v0.0.3", "sha256:deadbeef", "", "img", "")
 	assert.NotEqual(t, n1, n3, "different migrationTag must change name")
 
-	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "", "img")
+	long := migrationJobName("a-very-long-release-name-that-exceeds-limits-xxxxxxxxxxxxxxxx", "t", "m", "h", "", "img", "")
 	assert.LessOrEqual(t, len(long), 63)
 }
 
@@ -197,9 +185,10 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 		Phase:   migrav1.PhaseRunning,
 		JobName: "test-migrations-migrate-xyz",
 		Attempt: &migrav1.MigrationAttemptStatus{
-			Tag:           "v1.2.0",
-			MigraineImage: release.Spec.MigraineImage,
-			JobName:       "test-migrations-migrate-xyz",
+			Tag:            "v1.2.0",
+			MigraineImage:  release.Spec.MigraineImage,
+			SourceIdentity: resolvedSourceIdentity(release.Spec.Source),
+			JobName:        "test-migrations-migrate-xyz",
 		},
 	}
 
@@ -1272,7 +1261,7 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	// Baseline completed Job, whose name matches what a reconciler would compute for the
 	// CURRENT desired state IF deployId were not mixed into the hash. This models the bug:
 	// without wiring deployId, the reconciler adopts this stale Job on rollback retry.
-	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "", release.Spec.MigraineImage)
+	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "", release.Spec.MigraineImage, "")
 	baselineJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      baselineName,
@@ -1656,7 +1645,7 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
 	desiredJobName := migrationJobName(
-		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage,
+		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source),
 	)
 	legacyJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1742,7 +1731,7 @@ func TestLegacyRunningJobTerminal_NotOwnedByRelease_FailsClosed(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
 	desiredJobName := migrationJobName(
-		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage,
+		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source),
 	)
 	foreignJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{

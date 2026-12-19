@@ -105,6 +105,7 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 				MigrationsHash: "sha256:feedface",
 				DeployID:       "pipe-42-job-7",
 				MigraineImage:  "ghcr.io/thegorangers/migraine:v1.6.0",
+				SourceIdentity: "image=registry.example.com/svc:v3.1.4|path=/db",
 				JobName:        "beta-full-migrate-cafebabe",
 				JobUID:         types.UID("beta-job-uid"),
 			},

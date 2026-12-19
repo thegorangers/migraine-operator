@@ -32,13 +32,14 @@ import (
 // and conversion webhooks for MigraineRelease with the manager. Called from
 // cmd/main.go.
 func SetupMigraineReleaseWebhookWithManager(mgr ctrl.Manager) error {
+	registerVersionedAdmissionWebhooks(mgr)
 	return ctrl.NewWebhookManagedBy(mgr, &migrainev1.MigraineRelease{}).
 		WithDefaulter(&MigraineReleaseCustomDefaulter{}).
 		WithValidator(&MigraineReleaseCustomValidator{}).
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/mutate-migraine-gorangers-dev-v1-migrainerelease,mutating=true,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1,name=mmigrainerelease-v1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/mutate-migraine-gorangers-dev-v1-migrainerelease,mutating=true,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1;v1alpha1;v1beta1,name=mmigrainerelease-v1.kb.io,admissionReviewVersions=v1
 
 // MigraineReleaseCustomDefaulter applies defaults to MigraineRelease objects
 // on admission. Today: fills spec.source.path with "/migrations" when source
@@ -59,7 +60,7 @@ func (d *MigraineReleaseCustomDefaulter) Default(_ context.Context, mr *migraine
 	return nil
 }
 
-// +kubebuilder:webhook:path=/validate-migraine-gorangers-dev-v1-migrainerelease,mutating=false,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1,name=vmigrainerelease-v1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-migraine-gorangers-dev-v1-migrainerelease,mutating=false,failurePolicy=fail,sideEffects=None,groups=migraine.gorangers.dev,resources=migrainereleases,verbs=create;update,versions=v1;v1alpha1;v1beta1,name=vmigrainerelease-v1.kb.io,admissionReviewVersions=v1
 
 // MigraineReleaseCustomValidator implements admission validation for
 // MigraineRelease.

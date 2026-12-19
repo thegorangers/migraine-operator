@@ -112,6 +112,7 @@ func convertAttemptToV1(src *MigrationAttemptStatus) *migrainev1.MigrationAttemp
 		MigrationsHash: src.MigrationsHash,
 		DeployID:       src.DeployID,
 		MigraineImage:  src.MigraineImage,
+		SourceIdentity: src.SourceIdentity,
 		JobName:        src.JobName,
 		JobUID:         src.JobUID,
 	}
@@ -127,6 +128,7 @@ func convertAttemptFromV1(src *migrainev1.MigrationAttemptStatus) *MigrationAtte
 		MigrationsHash: src.MigrationsHash,
 		DeployID:       src.DeployID,
 		MigraineImage:  src.MigraineImage,
+		SourceIdentity: src.SourceIdentity,
 		JobName:        src.JobName,
 		JobUID:         src.JobUID,
 	}

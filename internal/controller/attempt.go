@@ -12,7 +12,7 @@ import (
 // referenced ConfigMaps change while the Job is running.
 func newAttempt(
 	job *batchv1.Job,
-	tag, migrationTag, migrationsHash, deployID, migraineImage string,
+	tag, migrationTag, migrationsHash, deployID, migraineImage, sourceIdentity string,
 ) *migrainev1.MigrationAttemptStatus {
 	return &migrainev1.MigrationAttemptStatus{
 		Tag:            tag,
@@ -20,6 +20,7 @@ func newAttempt(
 		MigrationsHash: migrationsHash,
 		DeployID:       deployID,
 		MigraineImage:  migraineImage,
+		SourceIdentity: sourceIdentity,
 		JobName:        job.Name,
 		JobUID:         job.UID,
 	}
@@ -49,11 +50,12 @@ func observedAttempt(status *migrainev1.MigraineReleaseStatus) *migrainev1.Migra
 // migration is waiting for the active attempt to reach a terminal state.
 func attemptMatchesDesired(
 	a *migrainev1.MigrationAttemptStatus,
-	tag, migrationTag, migrationsHash, deployID, migraineImage string,
+	tag, migrationTag, migrationsHash, deployID, migraineImage, sourceIdentity string,
 ) bool {
 	return a.Tag == tag &&
 		a.MigrationTag == migrationTag &&
 		a.MigrationsHash == migrationsHash &&
 		a.DeployID == deployID &&
-		a.MigraineImage == migraineImage
+		a.MigraineImage == migraineImage &&
+		a.SourceIdentity == sourceIdentity
 }

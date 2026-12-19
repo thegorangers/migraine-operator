@@ -79,4 +79,18 @@ if echo "$ns_watched" | grep -q "secrets"; then
   fail "watched working Role must not grant Secret access"
 fi
 
+# Rendered admission webhooks must cover every served CRD version.
+echo "$base" | python3 -c '
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(sys.stdin) if isinstance(d, dict)]
+hooks = [d for d in docs if d.get("kind") in ("MutatingWebhookConfiguration", "ValidatingWebhookConfiguration")]
+assert len(hooks) == 2, f"expected 2 admission webhook configs, got {len(hooks)}"
+for h in hooks:
+    kind = h.get("kind")
+    for w in h.get("webhooks", []):
+        for r in w.get("rules", []):
+            got = set(r.get("apiVersions", []))
+            assert got == {"v1", "v1alpha1", "v1beta1"}, f"{kind} apiVersions={got}"
+' || fail "rendered admission webhook rules must cover v1, v1alpha1, and v1beta1"
+
 echo "kustomize render: OK"

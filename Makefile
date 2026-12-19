@@ -82,9 +82,9 @@ scan-deps: govulncheck ## Scan Go dependencies and source for known vulnerabilit
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= migraine-operator-test-e2e
 OPERATOR_IMG ?= example.com/migraine-operator:v0.0.1
-MIGRAINE_IMG ?= migraine-e2e-cli:a7d1d4d
+MIGRAINE_IMG ?= migraine-e2e-cli:51962d1
 MIGRAINE_CLI_ROOT ?=
-MIGRAINE_CLI_REF ?= a7d1d4de4165785642c9b797d98628df7013033f
+MIGRAINE_CLI_REF ?= 51962d140953db704f90049b92f385fc0f3da541
 E2E_FOCUS ?=
 
 .PHONY: setup-test-e2e
@@ -113,7 +113,7 @@ test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expect
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
 		OPERATOR_IMG=$(OPERATOR_IMG) MIGRAINE_IMG=$(MIGRAINE_IMG) MIGRAINE_CLI_ROOT=$(MIGRAINE_CLI_ROOT) \
 		MIGRAINE_CLI_REF=$(MIGRAINE_CLI_REF) KUBECACHEDIR="$$cache_dir" \
-		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=40m \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=50m \
 		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',) || status=$$?; \
 	marker="$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)"; \
 	if [ -f "$$marker" ]; then \

@@ -31,8 +31,8 @@ func TestMigrationJobName_ImageIsPartOfTheIdentity(t *testing.T) {
 		deployID = "111-222"
 	)
 
-	before := migrationJobName(release, tag, migTag, migHash, deployID, "migraine:0.3.2-alpine")
-	after := migrationJobName(release, tag, migTag, migHash, deployID, "migraine:1.1.0-alpine")
+	before := migrationJobName(release, tag, migTag, migHash, deployID, "migraine:0.3.2-alpine", "")
+	after := migrationJobName(release, tag, migTag, migHash, deployID, "migraine:1.1.0-alpine", "")
 
 	require.NotEqual(t, before, after,
 		"a different migraine image is a different desired state and needs its own Job")
@@ -41,8 +41,8 @@ func TestMigrationJobName_ImageIsPartOfTheIdentity(t *testing.T) {
 func TestMigrationJobName_StableForTheSameInputs(t *testing.T) {
 	t.Parallel()
 
-	a := migrationJobName("svc", "abc", "v1", "h", "d", "img")
-	b := migrationJobName("svc", "abc", "v1", "h", "d", "img")
+	a := migrationJobName("svc", "abc", "v1", "h", "d", "img", "")
+	b := migrationJobName("svc", "abc", "v1", "h", "d", "img", "")
 
 	require.Equal(t, a, b)
 }
@@ -53,7 +53,7 @@ func TestMigrationJobName_FitsTheNameLimit(t *testing.T) {
 
 	name := migrationJobName(
 		"a-very-long-service-name-that-eats-the-whole-budget-and-then-some",
-		"tag", "v1", "hash", "deploy", "ghcr.io/thegorangers/migraine:1.1.0-alpine")
+		"tag", "v1", "hash", "deploy", "ghcr.io/thegorangers/migraine:1.1.0-alpine", "")
 
 	require.LessOrEqual(t, len(name), 63)
 }
@@ -89,26 +89,13 @@ func TestMigrationRunFingerprint_FullSHA256(t *testing.T) {
 
 func ownedJobForRelease(release *migrav1.MigraineRelease, fingerprint string) *batchv1.Job {
 	name := migrationJobName(
-		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage,
+		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source),
 	)
 
-	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-existing"),
-			Annotations: map[string]string{
-				annotationRunFingerprint: fingerprint,
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
-	}
+	job := buildMigrationJob(release, "", name, "")
+	job.UID = types.UID("uid-existing")
+	job.Annotations = map[string]string{annotationRunFingerprint: fingerprint}
+	return job
 }
 
 func TestControllerOwnedByRelease_AcceptsServedOwnerVersions(t *testing.T) {
@@ -155,8 +142,9 @@ func TestControllerOwnedByRelease_AcceptsServedOwnerVersions(t *testing.T) {
 func TestReconcile_AdoptsJobWithMatchingOwnerAndFingerprint(t *testing.T) {
 	release := newTestRelease()
 	attempt := migrav1.MigrationAttemptStatus{
-		Tag:           release.Spec.Tag,
-		MigraineImage: release.Spec.MigraineImage,
+		Tag:            release.Spec.Tag,
+		MigraineImage:  release.Spec.MigraineImage,
+		SourceIdentity: resolvedSourceIdentity(release.Spec.Source),
 	}
 	existing := ownedJobForRelease(release, migrationRunFingerprint(attempt))
 
@@ -203,8 +191,9 @@ func TestReconcile_RefusesAdoptionOnMissingFingerprint(t *testing.T) {
 func TestReconcile_RefusesAdoptionOnForeignOwner(t *testing.T) {
 	release := newTestRelease()
 	attempt := migrav1.MigrationAttemptStatus{
-		Tag:           release.Spec.Tag,
-		MigraineImage: release.Spec.MigraineImage,
+		Tag:            release.Spec.Tag,
+		MigraineImage:  release.Spec.MigraineImage,
+		SourceIdentity: resolvedSourceIdentity(release.Spec.Source),
 	}
 	existing := ownedJobForRelease(release, migrationRunFingerprint(attempt))
 	existing.OwnerReferences[0].UID = types.UID("uid-other-release")

@@ -156,6 +156,8 @@ jobs:
   release:
     needs: [test, verify-candidate]
     runs-on: ubuntu-latest
+    outputs:
+      operator_digest: ${{ steps.ko.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -236,13 +238,15 @@ jobs:
         with:
           image: ${{ steps.ko.outputs.digest }}
           format: spdx-json
-          output-file: sbom.spdx.json
+          output-file: sbom-operator.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Attest SBOM (keyless)
         run: |
           cosign attest --yes \
             --type spdxjson \
-            --predicate sbom.spdx.json \
+            --predicate sbom-operator.spdx.json \
             "${{ steps.ko.outputs.digest }}"
 
       - name: Build and push migrainectl image
@@ -296,14 +300,58 @@ jobs:
         with:
           image: ${{ steps.ko-migrainectl.outputs.digest }}
           format: spdx-json
-          output-file: migrainectl-sbom.spdx.json
+          output-file: sbom-migrainectl.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Attest migrainectl SBOM (keyless)
         run: |
           cosign attest --yes \
             --type spdxjson \
-            --predicate migrainectl-sbom.spdx.json \
+            --predicate sbom-migrainectl.spdx.json \
             "${{ steps.ko-migrainectl.outputs.digest }}"
+
+      - name: Attach image SBOMs to GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            sbom-operator.spdx.json
+            sbom-migrainectl.spdx.json
+          prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Render and publish the install bundle against the exact multi-arch operator
+  # digest published by the release job (never the mutable :latest default).
+  release-bundle:
+    needs: [test, verify-candidate, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install kustomize (pinned)
+        run: make kustomize
+
+      - name: Render digest-pinned install.yaml
+        env:
+          OPERATOR_DIGEST: ${{ needs.release.outputs.operator_digest }}
+        run: |
+          IMG="ghcr.io/thegorangers/migraine-operator@${OPERATOR_DIGEST}"
+          make build-installer IMG="$IMG"
+          grep -qF "image: $IMG" dist/install.yaml || {
+            echo "::error::install.yaml did not pin the published operator digest $IMG"
+            exit 1
+          }
+
+      - name: Attach install.yaml to GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/install.yaml
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   release-binaries:
     needs: [test, verify-candidate]
@@ -345,20 +393,22 @@ jobs:
   # Runs once after all four matrix legs have uploaded, so checksums.txt covers
   # every binary rather than whichever leg happened to finish first.
   release-checksums:
-    needs: [release, release-binaries]
+    needs: [release, release-binaries, release-bundle]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Download all migrainectl release assets
+      - name: Download all migrainectl release assets and install bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_TAG: ${{ github.ref_name }}
-        run: gh release download "$GIT_TAG" --pattern 'migrainectl_*.tar.gz'
+        run: |
+          gh release download "$GIT_TAG" --pattern 'migrainectl_*.tar.gz'
+          gh release download "$GIT_TAG" --pattern 'install.yaml'
 
       - name: Generate checksums.txt
-        run: sha256sum migrainectl_*.tar.gz > checksums.txt
+        run: sha256sum install.yaml migrainectl_*.tar.gz > checksums.txt
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.2

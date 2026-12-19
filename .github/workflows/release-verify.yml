@@ -66,61 +66,95 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install cosign
+      - name: Install cosign (pinned)
         uses: sigstore/cosign-installer@v4.1.2
+        with:
+          cosign-release: v3.0.6
 
-      - name: Verify image signatures
-        env:
-          IMAGE_TAG: ${{ steps.tags.outputs.image_tag }}
-          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
-          ISSUER: https://token.actions.githubusercontent.com
-        run: |
-          # Both images release.yml publishes. Verifying only the operator
-          # would leave migrainectl — which rewrites Helm release storage —
-          # unchecked.
-          for repo in \
-            ghcr.io/thegorangers/migraine-operator \
-            ghcr.io/thegorangers/migrainectl; do
-            echo "Verifying signature: ${repo}:${IMAGE_TAG}"
-            cosign verify \
-              --certificate-identity-regexp "${IDENTITY}" \
-              --certificate-oidc-issuer "${ISSUER}" \
-              "${repo}:${IMAGE_TAG}"
-          done
-
-      # SBOM attestation verification intentionally omitted, matching the
-      # migraine repository: `cosign verify-attestation` against a multi-arch
-      # OCI image index reliably hangs past the timeout, and
-      # --insecure-ignore-tlog does not help (known cosign 2.x issue with image
-      # indexes; sigstore/cosign#2706 and related). The attestations are still
-      # created by release.yml and remain queryable with `cosign tree`. The
-      # signature check above is what proves the image came from this
-      # workflow's OIDC token, which is the provenance guarantee that matters.
-
-      - name: Download SBOM release assets
+      - name: Download release SBOMs, bundle, and signed checksums
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_TAG: ${{ steps.tags.outputs.git_tag }}
           REPO: ${{ github.repository }}
         run: |
-          # anchore/sbom-action names its assets after the image and digest
-          # (thegorangers-migraine-operator_sha256_<digest>.spdx.json), so this
-          # matches on the suffix rather than on fixed filenames.
-          gh release download "$GIT_TAG" --repo "$REPO" --pattern '*.spdx.json'
+          gh release download "$GIT_TAG" --repo "$REPO" \
+            --pattern 'sbom-*.spdx.json' \
+            --pattern 'install.yaml' \
+            --pattern 'migrainectl_*_linux_amd64.tar.gz' \
+            --pattern 'checksums.txt*'
 
-      - name: Validate SBOM well-formedness
+      - name: Verify image signatures and SBOM + SLSA attestations
+        env:
+          IMAGE_TAG: ${{ steps.tags.outputs.image_tag }}
+          GIT_TAG: ${{ steps.tags.outputs.git_tag }}
+          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
+          ISSUER: https://token.actions.githubusercontent.com
         run: |
-          shopt -s nullglob
-          files=(*.spdx.json)
-          # An empty glob would make the loop below pass without checking
-          # anything — exactly the way a verification job stops verifying.
-          if [ ${#files[@]} -lt 2 ]; then
-            echo "::error::expected an SBOM per published image, found ${#files[@]}"
-            exit 1
-          fi
-          for f in "${files[@]}"; do
-            echo "Validating ${f}"
-            jq -e '.spdxVersion' "${f}" > /dev/null
-            jq -e '.packages | length > 0' "${f}" > /dev/null
+          set -euo pipefail
+          # Verify signature, SLSA provenance v1 attestation, and SPDX SBOM
+          # attestation against the immutable index digest, then assert the
+          # attested predicates actually cover that digest and match the
+          # SBOM files attached to the GitHub release.
+          for entry in \
+            "ghcr.io/thegorangers/migraine-operator:${IMAGE_TAG}:sbom-operator.spdx.json" \
+            "ghcr.io/thegorangers/migrainectl:${IMAGE_TAG}:sbom-migrainectl.spdx.json"; do
+            repo="${entry%:*}"
+            rest="${entry#*:}"
+            tag="${rest%%:*}"
+            sbom_asset="${rest#*:}"
+            ref="${repo}:${tag}"
+
+            echo "Verifying signature: ${ref}"
+            cosign verify \
+              --certificate-identity-regexp "${IDENTITY}" \
+              --certificate-oidc-issuer "${ISSUER}" \
+              "${ref}"
+
+            digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -r '.digest')
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::could not resolve immutable digest for ${ref}: ${digest}"
+              exit 1
+            fi
+            pinned="${repo}@${digest}"
+            echo "Verifying SLSA provenance attestation: ${pinned}"
+            timeout 180s cosign verify-attestation --type slsaprovenance1 \
+              --certificate-identity-regexp "${IDENTITY}" \
+              --certificate-oidc-issuer "${ISSUER}" \
+              "${pinned}"
+            cosign download attestation --predicate-type=https://slsa.dev/provenance/v1 "${pinned}" \
+              | jq -e --arg d "${digest#sha256:}" 'any(.payload | @base64d | fromjson | .subject[]?.digest.sha256; . == $d)' >/dev/null \
+              || { echo "::error::SLSA provenance subject does not cover ${pinned}"; exit 1; }
+
+            echo "Verifying SPDX SBOM attestation: ${pinned}"
+            timeout 180s cosign verify-attestation --type spdxjson \
+              --certificate-identity-regexp "${IDENTITY}" \
+              --certificate-oidc-issuer "${ISSUER}" \
+              "${pinned}"
+            cosign download attestation --predicate-type=https://spdx.dev/Document "${pinned}" \
+              | jq -r 'select(.payloadType=="application/vnd.in-toto+json") | .payload | @base64d | fromjson | .predicate' > attested-sbom.spdx.json
+            jq -e '.spdxVersion | startswith("SPDX-")' attested-sbom.spdx.json >/dev/null
+            jq -e '(.packages | length) > 0' attested-sbom.spdx.json >/dev/null
+            diff <(jq -S . "${sbom_asset}") <(jq -S . attested-sbom.spdx.json) \
+              || { echo "::error::release SBOM ${sbom_asset} differs from the signed SBOM attestation"; exit 1; }
           done
-          echo "Validated ${#files[@]} SBOM assets"
+
+      - name: Verify release checksum signature and assets
+        env:
+          GIT_TAG: ${{ steps.tags.outputs.git_tag }}
+          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
+          ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          cosign verify-blob \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp "${IDENTITY}" \
+            --certificate-oidc-issuer "${ISSUER}" \
+            checksums.txt
+          # --ignore-missing skips macOS archives not downloaded by this job;
+          # the bundle and linux/amd64 archive are checked explicitly below.
+          sha256sum --strict --ignore-missing --check checksums.txt
+          grep -E '  (install\.yaml|migrainectl_[^/]*_linux_amd64\.tar\.gz)$' checksums.txt \
+            | sha256sum --strict --check -
+          grep -qF 'ghcr.io/thegorangers/migraine-operator@sha256:' install.yaml \
+            || { echo "::error::install.yaml does not pin the operator image by digest"; exit 1; }
+          echo "Verified signed checksums and digest-pinned install.yaml for ${GIT_TAG}"

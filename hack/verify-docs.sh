@@ -111,6 +111,19 @@ e2e_line=$(grep -nE '^[[:space:]]*run:[[:space:]]*make test-e2e' "$e2e_wf" | hea
 [[ -n "$guard_line" && -n "$e2e_line" && "$guard_line" -lt "$e2e_line" ]] \
   || fail "$e2e_wf must verify refs/tags/v1.6.0 before running make test-e2e"
 
+# 6b. CI Kind CLI and pinned migraine CLI ref must match the Makefile and never
+#     float on `latest`.
+kind_dl_line=$(grep -n 'kind.sigs.k8s.io/dl/' "$e2e_wf" | head -n1 | cut -d: -f1 || true)
+[[ -n "$kind_dl_line" ]] || fail "$e2e_wf must install a pinned Kind CLI release"
+if grep -qF 'kind.sigs.k8s.io/dl/latest/' "$e2e_wf"; then
+  fail "$e2e_wf must not download the floating latest Kind CLI"
+fi
+grep -qF 'sha256sum --check' "$e2e_wf" || fail "$e2e_wf must verify the Kind CLI SHA256"
+pinned_cli_ref=$(awk -F'[?= ]+' '/^MIGRAINE_CLI_REF / {print $NF}' Makefile | head -n1)
+ci_cli_ref=$(awk '/repository: thegorangers\/migraine$/ {found=1} found && /ref:/ {print $2; exit}' "$e2e_wf")
+[[ -n "$pinned_cli_ref" && "$ci_cli_ref" == "$pinned_cli_ref" ]] \
+  || fail "$e2e_wf CLI ref ('$ci_cli_ref') must match Makefile MIGRAINE_CLI_REF ('$pinned_cli_ref')"
+
 # 7a. A new release transitions straight to Running; Pending is only MigrationQueued.
 pending_row=$(grep -E '^\| `Pending` \|' docs/guarantees.md || true)
 [[ -n "$pending_row" ]] || fail "docs/guarantees.md is missing the Pending state-machine row"

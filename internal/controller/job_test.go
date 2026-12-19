@@ -42,6 +42,17 @@ func newTestRelease() *migrav1.MigraineRelease {
 	}
 }
 
+func TestBuildMigrationJob_BusyboxInitImagePinnedByDigest(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Source = migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "catalogue"}}
+	job := buildMigrationJob(release, "", "test-job", "sha256:abc")
+	require.Len(t, job.Spec.Template.Spec.InitContainers, 2)
+	for _, c := range job.Spec.Template.Spec.InitContainers {
+		assert.Regexp(t, `^busybox:1\.37@sha256:[0-9a-f]{64}$`, c.Image,
+			"busybox init containers must be pinned by immutable digest")
+	}
+}
+
 func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	release := newTestRelease()
 	job := buildMigrationJob(release, "", "test-job", "")
@@ -109,7 +120,7 @@ func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 	require.Len(t, job.Spec.Template.Spec.InitContainers, 1)
 	initC := job.Spec.Template.Spec.InitContainers[0]
 	assert.Equal(t, "untar-migrations", initC.Name)
-	assert.Equal(t, "busybox:1.37", initC.Image)
+	assert.Equal(t, busyboxInitImage, initC.Image)
 	assert.Contains(t, initC.Command[2], "base64 -d")
 	assert.Contains(t, initC.Command[2], "tar -xf")
 	require.Len(t, initC.VolumeMounts, 2)
@@ -205,8 +216,8 @@ func TestBuildMigrationJob_WithoutMigrationTag(t *testing.T) {
 }
 
 func TestMigrationJobName_DeterministicForSameInputs(t *testing.T) {
-	a := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img")
-	b := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img")
+	a := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img", "")
+	b := migrationJobName("svc", "abc123", "v1.0.0", "sha256:xyz", "pipeline-42-job-100", "img", "")
 	assert.Equal(t, a, b, "same inputs must produce same job name (controller-runtime retry, stale cache)")
 }
 
@@ -214,20 +225,20 @@ func TestMigrationJobName_DifferentDeployIdProducesDifferentName(t *testing.T) {
 	// Rollback scenario: (tag, migrationTag, migrationsHash) identical to a previously-completed
 	// Job, but deployId differs (GitLab retry assigns new CI_JOB_ID). Must produce a different name
 	// so the operator creates a fresh Job instead of adopting the stale completed one.
-	baseline := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741", "img")
-	retry := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859", "img")
+	baseline := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923769741", "img", "")
+	retry := migrationJobName("payments-service", "55d699cf", "v0.0.2", "sha256:aaa", "2453429175-13923986859", "img", "")
 	assert.NotEqual(t, baseline, retry, "different deployId must produce different job name")
 }
 
 func TestMigrationJobName_EmptyDeployIdBackwardCompat(t *testing.T) {
 	// Services on old CI without deployId: empty string, deterministic behavior preserved.
-	a := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img")
-	b := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img")
+	a := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img", "")
+	b := migrationJobName("svc", "tag1", "v1", "sha:x", "", "img", "")
 	assert.Equal(t, a, b)
 }
 
 func TestMigrationJobName_PrefixedWithReleaseName(t *testing.T) {
-	name := migrationJobName("my-service", "tag1", "v1", "sha:x", "nonce", "img")
+	name := migrationJobName("my-service", "tag1", "v1", "sha:x", "nonce", "img", "")
 	assert.Contains(t, name, "my-service-migrate-")
 	assert.LessOrEqual(t, len(name), 63, "k8s name length limit")
 }

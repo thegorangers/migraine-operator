@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -58,8 +59,7 @@ func InstallPostgreSQL(ctx context.Context, namespace string) (string, error) {
 		return "", err
 	}
 
-	if _, err := runKubectl(ctx, "wait", "--for=condition=ready", "pod",
-		"-l", "app="+postgresAppName, "-n", namespace, "--timeout="+postgresReadyWait.String()); err != nil {
+	if err := waitForPostgresPod(ctx, namespace); err != nil {
 		return "", fmt.Errorf("wait for PostgreSQL pod: %w", err)
 	}
 
@@ -93,6 +93,28 @@ func InstallPostgreSQL(ctx context.Context, namespace string) (string, error) {
 	}
 
 	return dsnSecretName, nil
+}
+
+// waitForPostgresPod tolerates the brief window right after Deployment creation
+// where the ReplicaSet has not yet created the Pod: a single immediate
+// `kubectl wait` fails with "no matching resources found" instead of waiting.
+func waitForPostgresPod(ctx context.Context, namespace string) error {
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		_, err := runKubectl(ctx, "wait", "--for=condition=ready", "pod",
+			"-l", "app="+postgresAppName, "-n", namespace, "--timeout="+postgresReadyWait.String())
+		if err == nil {
+			return nil
+		}
+		if !strings.Contains(err.Error(), "no matching resources found") || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func createPostgresResources(ctx context.Context, namespace, password string) error {

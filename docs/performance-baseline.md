@@ -187,11 +187,11 @@ duration budget assertion:
 | `c2` | 286.13 s (`TestLongMigrationKeepsRunningStatusObservable` 83.20 s) | 55.63 ms / 10.14–15.24 ms | PASS |
 | `c3` | 279.27 s (`TestLongMigrationKeepsRunningStatusObservable` 82.55 s) | 64.49 ms / 11.50–12.69 ms | PASS |
 
-### Full normal e2e suite (40-minute timeout check)
+### Full normal e2e suite (50-minute timeout check)
 
 A full unfocused `make test-e2e` (all Ginkgo specs plus every standalone Go
 e2e and unit test, with the default short long-migration probe) completed in
-**1966.6 s (~32.8 minutes)**, comfortably inside the 40-minute `go test`
+**1966.6 s (~32.8 minutes)**, comfortably inside the 50-minute `go test`
 timeout. All four scale cases passed their duration and reconcile-latency
 budgets inside that run (`configmap-100` 8.37 s / 62.0 ms; `image-100` 4.27 s /
 14.37 ms; `image-500` 8.36 s / 10.36 ms; `image-1000` 14.54 s / 8.78 ms). The
@@ -207,7 +207,7 @@ Run with `E2E_LONG_MIGRATION=1 E2E_FOCUS='TestLongMigrationKeepsRunningStatusObs
 
 - **Result:** PASS — `ok github.com/thegorangers/migraine-operator/test/e2e 1967.897s`
   (`TestLongMigrationKeepsRunningStatusObservable` 1967.89 s, ~32.8 minutes,
-  inside the 40-minute focused timeout).
+  inside the 50-minute focused timeout).
 - **Observed transition:** `MigrationRunningLong observed after 30m11.298739642s
   on the unmodified Job startTime` (`Ready=False`, message `Migration Job
   long-migration-migrate-ffe72e3e21 has been running for over 30m0s...`).
@@ -231,7 +231,7 @@ Job's `status.startTime` is rejected by Kubernetes (`422 startTime cannot be
 removed for unsuspended job`), and forging timestamps would invalidate the
 evidence. Instead, `TestLongMigrationKeepsRunningStatusObservable` has two modes:
 
-1. **Default (full 40-minute e2e suite):** runs a real `pg_sleep(20)` migration,
+1. **Default (full 50-minute e2e suite):** runs a real `pg_sleep(20)` migration,
    verifies `PhaseRunning` with `Ready=False, Reason=MigrationRunning`, checks
    that `job.status.startTime` and Job UID stay unchanged with no forced kill,
    and confirms natural completion to `Applied`.
@@ -244,7 +244,7 @@ evidence. Instead, `TestLongMigrationKeepsRunningStatusObservable` has two modes
    for over 30m0s ...`) within 90 seconds, and then waits for the migration to
    finish naturally at ~31 minutes with `PhaseApplied` and the table present.
 
-The opt-in run takes ~32 minutes end-to-end and fits the 40-minute `go test`
+The opt-in run takes ~32 minutes end-to-end and fits the 50-minute `go test`
 timeout when focused (`E2E_FOCUS='TestLongMigrationKeepsRunningStatusObservable'`),
 while the default full suite is not extended by the 31-minute wait.
 

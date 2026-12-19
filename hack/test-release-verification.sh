@@ -166,4 +166,24 @@ grep -qF 'grep -qF "$IMAGE_REF" "$CANDIDATE_DIR/$BUNDLE"' "$SMOKE_SCRIPT" \
   || { echo "FAIL: smoke-kind-candidate.sh must verify the bundle pins the verified digest" >&2; exit 1; }
 printf 'PASS: Kind smoke pins verified digest and runs loaded tarball tag\n'
 
+
+# Post-release verification workflow must cryptographically verify SBOM and SLSA
+# provenance attestations plus the checksum signature, never JSON well-formedness alone.
+WF_VERIFY="$REPO_ROOT/.github/workflows/release-verify.yml"
+for needle in \
+  'cosign verify-attestation --type slsaprovenance1' \
+  'cosign verify-attestation --type spdxjson' \
+  'cosign verify-blob' \
+  'cosign-release: v3.0.6'; do
+  grep -qF "$needle" "$WF_VERIFY" || { echo "FAIL: release-verify.yml missing cryptographic check: $needle" >&2; exit 1; }
+done
+if grep -qF 'SBOM attestation verification intentionally omitted' "$WF_VERIFY"; then
+  echo "FAIL: release-verify.yml still skips attestation verification" >&2; exit 1
+fi
+WF_RELEASE="$REPO_ROOT/.github/workflows/release.yml"
+grep -qE '^  release-bundle:' "$WF_RELEASE" \
+  || { echo "FAIL: release.yml must publish the digest-pinned install.yaml bundle" >&2; exit 1; }
+grep -qF 'install.yaml' "$WF_RELEASE" \
+  || { echo "FAIL: release.yml must attach install.yaml to the GitHub release" >&2; exit 1; }
+printf 'PASS: post-release workflow verifies signatures, SBOM + SLSA attestations, and release bundle\n'
 printf 'All release-verification self-tests passed.\n'

@@ -18,6 +18,8 @@ webhooks:
     - migraine.gorangers.dev
     apiVersions:
     - v1
+    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE
@@ -44,6 +46,8 @@ webhooks:
     - migraine.gorangers.dev
     apiVersions:
     - v1
+    - v1alpha1
+    - v1beta1
     operations:
     - CREATE
     - UPDATE

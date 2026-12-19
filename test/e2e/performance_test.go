@@ -54,7 +54,7 @@ const (
 
 	// perfLongOptIn enables the real 31-minute wait past the production
 	// 30m runningLongThreshold. Without it, the test runs a short Running
-	// observability probe so the full 40-minute suite stays within budget.
+	// observability probe so the full 50-minute suite stays within budget.
 	perfLongOptIn = "E2E_LONG_MIGRATION"
 	perfLongSleep = 31 * time.Minute
 

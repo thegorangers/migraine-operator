@@ -71,12 +71,12 @@ func TestAttemptMatchesDesired(t *testing.T) {
 		MigraineImage:  "migraine:1.0",
 	}
 
-	assert.True(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:1.0"))
-	assert.False(t, attemptMatchesDesired(attempt, "v2.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:1.0"))
-	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.2.0", "sha256:abc", "pipe-1", "migraine:1.0"))
-	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:def", "pipe-1", "migraine:1.0"))
-	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-2", "migraine:1.0"))
-	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:2.0"))
+	assert.True(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:1.0", ""))
+	assert.False(t, attemptMatchesDesired(attempt, "v2.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:1.0", ""))
+	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.2.0", "sha256:abc", "pipe-1", "migraine:1.0", ""))
+	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:def", "pipe-1", "migraine:1.0", ""))
+	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-2", "migraine:1.0", ""))
+	assert.False(t, attemptMatchesDesired(attempt, "v1.0.0", "v0.1.0", "sha256:abc", "pipe-1", "migraine:2.0", ""))
 }
 
 func TestRecordedJob_ReadsAttemptBeforeLegacyFields(t *testing.T) {

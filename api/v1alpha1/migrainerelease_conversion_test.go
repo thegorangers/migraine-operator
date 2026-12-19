@@ -202,6 +202,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 				MigrationsHash: "sha256:0123456789abcdef",
 				DeployID:       "pipe-9-job-1",
 				MigraineImage:  "ghcr.io/thegorangers/migraine:1.0.0",
+				SourceIdentity: "image=registry.example.com/svc:v2.3.3|path=/migrations",
 				JobName:        "full-migrate-deadbeef",
 				JobUID:         types.UID("job-uid-full"),
 			},
@@ -272,6 +273,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 				MigrationsHash: a.MigrationsHash,
 				DeployID:       a.DeployID,
 				MigraineImage:  a.MigraineImage,
+				SourceIdentity: a.SourceIdentity,
 				JobName:        a.JobName,
 				JobUID:         a.JobUID,
 			}

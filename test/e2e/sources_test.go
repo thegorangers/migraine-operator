@@ -21,6 +21,7 @@ package e2e
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,6 +77,67 @@ func TestSourcesImageAndConfigMap(t *testing.T) {
 		assertNoDSNLeak(ctx, g, ns, releaseName, dsnSecret)
 	})
 
+	t.Run("ImageSourceIdentityChangeSameTagRunsNewJob", func(t *testing.T) {
+		g := NewWithT(t)
+		ctx, ns, dsnSecret := setupWorkflowDatabase(t, "src-id")
+		const releaseName = "src-id"
+		defer func() {
+			if t.Failed() {
+				t.Logf("image-source identity diagnostics:\n%s", reportHarnessFailure(ctx, ns, releaseName))
+			}
+		}()
+
+		extraRevision := fixtureRevision{
+			Name:       "0002_create_gadgets_same_tag",
+			VersionDir: "v1.0.0",
+			UpSQL:      "CREATE TABLE gadgets (id bigserial PRIMARY KEY, label text NOT NULL);\n",
+			DownSQL:    "DROP TABLE gadgets;\n",
+		}
+		appA := "migraine-e2e-app-id-a"
+		appB := "migraine-e2e-app-id-b"
+		buildAppSourceImageAt(t, appA+":v1.0.0", "/migrations", []fixtureRevision{widgetRevision})
+		buildAppSourceImageAt(t, appB+":v1.0.0", "/alt-migrations", []fixtureRevision{widgetRevision, extraRevision})
+		g.Expect(utils.LoadImageToKindClusterWithName(appA + ":v1.0.0")).To(Succeed())
+		g.Expect(utils.LoadImageToKindClusterWithName(appB + ":v1.0.0")).To(Succeed())
+
+		g.Expect(setDeployIDConfigMap(ctx, ns, releaseName, "img-id-1", "v1.0.0")).To(Succeed())
+		release := NewMigraineRelease(Fixture{
+			Namespace:     ns,
+			Name:          releaseName,
+			Tag:           "v1.0.0",
+			DeployID:      "img-id-1",
+			DSNSecretName: dsnSecret,
+			SourceImage:   appA,
+			MigraineImage: cliImage,
+		})
+		release.Spec.MigrationTagFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef{
+			Name: releaseName + "-deploy-id", Key: migrationTagConfigMapKey,
+		}}
+		g.Expect(applyMigraineRelease(ctx, release)).To(Succeed())
+		applied := waitForFreshReleaseApplied(ctx, g, ns, releaseName, "", "img-id-1")
+		assertReleaseJobIdentity(ctx, g, applied)
+		firstJob := applied.Status.Attempt.JobName
+		assertTableExists(ctx, g, ns, "widgets")
+
+		// Change only the source image repository (same deploy tag, same deployID).
+		live, err := getWorkflowRelease(ctx, ns, releaseName)
+		g.Expect(err).NotTo(HaveOccurred())
+		live.Spec.Source.Image = appB
+		live.Spec.Source.Path = "/alt-migrations"
+		g.Expect(applyMigraineRelease(ctx, live)).To(Succeed())
+		reapplied := waitForFreshReleaseApplied(ctx, g, ns, releaseName, firstJob, "img-id-1")
+		assertReleaseJobIdentity(ctx, g, reapplied)
+		g.Expect(reapplied.Status.Attempt.SourceIdentity).NotTo(Equal(applied.Status.Attempt.SourceIdentity))
+		assertTableExists(ctx, g, ns, "gadgets")
+		revisions, err := QueryRevisionState(ctx)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(assertRevisionSet(revisions, map[string]string{
+			"0001_create_widgets":          "v1.0.0",
+			"0002_create_gadgets_same_tag": "v1.0.0",
+		})).To(Succeed())
+		assertNoDSNLeak(ctx, g, ns, releaseName, dsnSecret)
+	})
+
 	t.Run("ConfigMapSourceAppliesRealRevisionFromImmutableSnapshot", func(t *testing.T) {
 		g := NewWithT(t)
 		ctx, ns, dsnSecret := setupWorkflowDatabase(t, "src-cm")
@@ -117,6 +179,11 @@ func TestSourcesImageAndConfigMap(t *testing.T) {
 
 func buildAppSourceImage(t *testing.T, imageTag string, revisions []fixtureRevision) {
 	t.Helper()
+	buildAppSourceImageAt(t, imageTag, "/migrations", revisions)
+}
+
+func buildAppSourceImageAt(t *testing.T, imageTag, destDir string, revisions []fixtureRevision) {
+	t.Helper()
 	g := NewWithT(t)
 	archive, err := buildCatalogueArchive("v1.0.0", revisions)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -130,7 +197,7 @@ func buildAppSourceImage(t *testing.T, imageTag string, revisions []fixtureRevis
 		g.Expect(os.MkdirAll(filepath.Dir(dst), 0o755)).To(Succeed())
 		g.Expect(os.WriteFile(dst, []byte(body), 0o644)).To(Succeed())
 	}
-	dockerfile := "FROM alpine:3.21\nCOPY migrations /migrations\n"
+	dockerfile := fmt.Sprintf("FROM alpine:3.21\nCOPY migrations %s\n", destDir)
 	g.Expect(os.WriteFile(filepath.Join(buildDir, "Dockerfile"), []byte(dockerfile), 0o644)).To(Succeed())
 	_, err = runCommand(exec.Command("docker", "build", "-q", "-t", imageTag, buildDir))
 	g.Expect(err).NotTo(HaveOccurred())

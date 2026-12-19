@@ -218,11 +218,13 @@ type MigraineReleaseSpec struct {
 // that produced a migration Job. A Job's terminal outcome is attributed to
 // this snapshot, never to desired inputs changed while the Job was running.
 type MigrationAttemptStatus struct {
-	Tag            string    `json:"tag,omitempty"`
-	MigrationTag   string    `json:"migrationTag,omitempty"`
-	MigrationsHash string    `json:"migrationsHash,omitempty"`
-	DeployID       string    `json:"deployId,omitempty"`
-	MigraineImage  string    `json:"migraineImage,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+	MigrationTag   string `json:"migrationTag,omitempty"`
+	MigrationsHash string `json:"migrationsHash,omitempty"`
+	DeployID       string `json:"deployId,omitempty"`
+	MigraineImage  string `json:"migraineImage,omitempty"`
+	// sourceIdentity is the resolved image source (image + path) for image-based catalogues.
+	SourceIdentity string    `json:"sourceIdentity,omitempty"`
 	JobName        string    `json:"jobName,omitempty"`
 	JobUID         types.UID `json:"jobUID,omitempty"`
 }

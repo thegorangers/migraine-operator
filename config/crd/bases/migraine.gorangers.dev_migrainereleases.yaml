@@ -349,6 +349,10 @@ spec:
                     type: string
                   migrationsHash:
                     type: string
+                  sourceIdentity:
+                    description: sourceIdentity is the resolved image source (image
+                      + path) for image-based catalogues.
+                    type: string
                   tag:
                     type: string
                 type: object
@@ -792,6 +796,10 @@ spec:
                     type: string
                   migrationsHash:
                     type: string
+                  sourceIdentity:
+                    description: sourceIdentity is the resolved image source (image
+                      + path) for image-based catalogues.
+                    type: string
                   tag:
                     type: string
                 type: object
@@ -1234,6 +1242,10 @@ spec:
                   migrationTag:
                     type: string
                   migrationsHash:
+                    type: string
+                  sourceIdentity:
+                    description: sourceIdentity is the resolved image source (image
+                      + path) for image-based catalogues.
                     type: string
                   tag:
                     type: string

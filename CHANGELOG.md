@@ -40,9 +40,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CI gates releases on this check plus govulncheck and Trivy (`fs` and built
   image scans), and pins the distroless base image by digest.
 - **Post-release signature verification.** `release-verify.yml` runs after
-  every successful Release — including release candidates — and verifies the
-  cosign keyless signature on both the operator and migrainectl images plus
-  the attached SPDX SBOM assets, failing if fewer than two SBOMs are attached.
+  every successful Release — including release candidates — and cryptographically
+  verifies the cosign keyless signature, SLSA v1 provenance attestation, and
+  SPDX SBOM attestation (matching the release SBOM asset and subject digest)
+  on both the operator and migrainectl images, plus the signed `checksums.txt`.
+  The `release-bundle` job now publishes the digest-pinned `install.yaml` and
+  SBOM assets to the GitHub release.
 - **Compatibility policy and clean-room operations docs.** Added
   `docs/compatibility.md` (CLI ↔ Operator ↔ CRD `v1` ↔ Kubernetes/PostgreSQL
   matrix, semver and support windows, backup boundary) and expanded the
