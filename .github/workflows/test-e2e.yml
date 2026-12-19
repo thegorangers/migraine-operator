@@ -34,12 +34,27 @@ jobs:
 
       # The real-PostgreSQL scenarios build the migration image from the exact
       # CLI commit pinned in MIGRAINE_CLI_REF (Makefile) and verify its HEAD.
+      # thegorangers/migraine is private while thegorangers/migraine-operator
+      # is public, so the default repo-scoped GITHUB_TOKEN gets HTTP 404 from
+      # actions/checkout. Fail fast with a clear maintainer action instead of
+      # retrying an unauthenticated fetch or silently skipping e2e. Once the
+      # CLI repository is public, this token and guard can be removed.
+      - name: Require MIGRAINE_READ_TOKEN for private CLI checkout
+        env:
+          MIGRAINE_READ_TOKEN: ${{ secrets.MIGRAINE_READ_TOKEN }}
+        run: |
+          if [ -z "$MIGRAINE_READ_TOKEN" ]; then
+            echo "::error::MIGRAINE_READ_TOKEN is not configured on this repository. The e2e suite builds the pinned thegorangers/migraine CLI commit from private source. Add a read-only PAT (Contents: Read-only on thegorangers/migraine) as the MIGRAINE_READ_TOKEN Actions secret; see CONTRIBUTING.md#private-cli-checkout-in-ci."
+            exit 1
+          fi
+
       - name: Checkout pinned migraine CLI source
         uses: actions/checkout@v6
         with:
           repository: thegorangers/migraine
           ref: 51962d140953db704f90049b92f385fc0f3da541
           path: .ci/migraine-cli
+          token: ${{ secrets.MIGRAINE_READ_TOKEN }}
 
       - name: Setup Go
         uses: actions/setup-go@v6

@@ -72,7 +72,13 @@ Notes for namespaced mode:
 - The cert syncer uses an uncached API reader (`mgr.GetAPIReader()`), so the
   operator namespace does not have to be included in `WATCH_NAMESPACES`.
 - CRD and webhook-configuration permissions are cluster-scoped by Kubernetes
-  design; stripping them would break CA bundle injection.
+  design; stripping them would break CA bundle injection. Webhook-configuration
+  `update`/`patch` writes are further restricted by `resourceNames` to the
+  default `migraine-operator-`-prefixed configuration names (cert-controller's
+  informer still needs cluster-wide `list`/`watch`). If you override the
+  overlay `namePrefix` or the `MUTATING_WEBHOOK_NAME` / `VALIDATING_WEBHOOK_NAME`
+  environment variables, update `resourceNames` on the manager ClusterRole's
+  webhook write rule to the exact rendered configuration names.
 - Reconciliation never reads your DSN Secret. The database connection string is
   injected into the migration container via Kubernetes `secretKeyRef`. It does
   not appear in container arguments, logs, status, or events.

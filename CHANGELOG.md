@@ -82,6 +82,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `latest` only when the version has no hyphen, and the GitHub Release is
   marked `prerelease` for hyphenated tags, so an RC never becomes the default
   install.
+- **Private CLI checkout in e2e CI.** `.github/workflows/test-e2e.yml` now
+  checks out the pinned private `thegorangers/migraine` commit with
+  `secrets.MIGRAINE_READ_TOKEN` and fails fast with maintainer setup
+  instructions when the secret is absent, instead of retrying an
+  unauthenticated fetch or silently skipping e2e.
 - **Public-readiness documentation and licensing.** Corrected support-window
   and asset-version references for the `v2.0.0-rc.1` candidate across
   `SECURITY.md`, `README.md`, `RELEASE.md`, `ROADMAP.md`, and `docs/`; removed
@@ -92,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Least-privilege webhook RBAC and rendered-manifest Trivy scanning.**
+  Admission webhook-configuration `update`/`patch` permissions are now split
+  from cert-controller's informer `list`/`watch` and restricted via
+  `resourceNames` to the two operator-owned webhook configurations in both
+  cluster-wide and namespaced modes. CI scans rendered Kustomize overlays and
+  the `Dockerfile` with Trivy instead of standalone patch fragments, using a
+  narrow, expiring (`2027-01-18`) Rego `--ignore-policy` for the Trivy v0.70.0
+  `KSV-0114` `resourceNames` blind spot; `make test-trivy` verifies other
+  ClusterRoles and findings remain fatal.
 - **Full-history and current-tree secret scanning.** Integrated pinned,
   SHA-256-checksum-verified Gitleaks `v8.30.1` (official CLI, no Gitleaks
   Action license dependency) via `make scan-secrets` and

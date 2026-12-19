@@ -126,15 +126,21 @@ jobs:
       - name: Scan full Git history and source tree with Gitleaks
         run: make scan-secrets
 
-      - name: Scan source and manifests with Trivy
+      - name: Scan source dependencies and secrets with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
-          scanners: vuln,secret,misconfig
+          scanners: vuln,secret
           severity: CRITICAL,HIGH
           trivyignores: .trivyignore
           exit-code: '1'
+
+      - name: Scan rendered cluster-wide and namespaced manifests with Trivy
+        run: make scan-manifests
+
+      - name: Verify Trivy KSV-0114 exception and other findings stay fatal
+        run: REQUIRE_TRIVY=1 make test-trivy
 
       - name: Scan built operator container image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0

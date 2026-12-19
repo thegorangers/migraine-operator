@@ -60,6 +60,15 @@ test: manifests generate fmt vet setup-envtest kustomize ## Run tests.
 	./hack/test-kustomize.sh
 	./hack/verify-docs.sh
 	./hack/test-gitleaks.sh
+	./hack/test-trivy.sh
+
+.PHONY: scan-manifests
+scan-manifests: kustomize ## Render production overlays and scan manifests + Dockerfile with Trivy (set TRIVY=/path/to/trivy).
+	./hack/scan-manifests.sh
+
+.PHONY: test-trivy
+test-trivy: kustomize ## Verify rendered-manifest Trivy scan and narrow KSV-0114 exception stay fail-closed (REQUIRE_TRIVY=1 in CI).
+	./hack/test-trivy.sh
 
 .PHONY: verify-docs
 verify-docs: ## Verify documentation examples, referenced commands, links, and condition reasons.

@@ -64,7 +64,13 @@ const (
 
 //nolint:lll // kubebuilder markers must be on single lines
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch,namespace=system
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=get;list;watch;update;patch
+// cert-controller watches all webhook configurations via an informer (list/watch),
+// then updates only the two CA-injected configurations by name. Keep list/watch
+// unscoped and restrict write verbs to the rendered resourceNames (custom
+// namePrefix or MUTATING_WEBHOOK_NAME / VALIDATING_WEBHOOK_NAME overrides must
+// update these resourceNames to match).
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=get;list;watch
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=update;patch,resourceNames=migraine-operator-mutating-webhook-configuration;migraine-operator-validating-webhook-configuration
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;update;patch
 
 var (

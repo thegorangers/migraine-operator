@@ -32,6 +32,8 @@ patches:
       metadata:
         name: manager-role
       rules:
+        # cert-controller's informer requires cluster-wide list/watch; CA
+        # injection writes are restricted to the two operator webhook configs.
         - apiGroups:
             - admissionregistration.k8s.io
           resources:
@@ -41,6 +43,15 @@ patches:
             - get
             - list
             - watch
+        - apiGroups:
+            - admissionregistration.k8s.io
+          resources:
+            - mutatingwebhookconfigurations
+            - validatingwebhookconfigurations
+          resourceNames:
+            - migraine-operator-mutating-webhook-configuration
+            - migraine-operator-validating-webhook-configuration
+          verbs:
             - update
             - patch
         - apiGroups:

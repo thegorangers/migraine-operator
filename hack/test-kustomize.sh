@@ -72,6 +72,20 @@ echo "$cr_block" | grep -q "customresourcedefinitions"          || fail "namespa
 echo "$cr_block" | grep -q "validatingwebhookconfigurations"     || fail "namespaced ClusterRole lost webhook rule"
 echo "$ns_render" | grep -qF -- "--watch-namespaces=\$(WATCH_NAMESPACES)" || fail "manager missing --watch-namespaces arg"
 
+# Webhook-configuration write verbs (update/patch) must be split from the
+# unscoped informer list/watch rule and restricted via resourceNames to the two
+# operator webhook configurations (KSV-0114 least-privilege contract).
+rbac_tmp=$(mktemp -d "${TMPDIR:-/tmp}/migraine-rbac-check.XXXXXX")
+trap 'rm -rf "$rbac_tmp"' EXIT
+echo "$base" > "$rbac_tmp/base.yaml"
+echo "$ns_render" > "$rbac_tmp/namespaced.yaml"
+./hack/scan-manifests.sh --check-rbac "$rbac_tmp" >/dev/null || fail "rendered webhook RBAC write scope is not least-privilege"
+
+POLICY=hack/trivy-ignore.rego
+for token in 'KSV-0114' "ClusterRole 'migraine-operator-manager-role'" 'resourceNames:' 'Owner: @thegorangers' 'Expires:' 'time.now_ns() < exception_expires_ns'; do
+  grep -qF "$token" "$POLICY" || fail "$POLICY lost required exception guard '$token'"
+done
+
 echo "$ns_watched" | grep -q "^  namespace: team-a$"            || fail "watched Role missing namespace team-a"
 echo "$ns_watched" | grep -q "migraine.gorangers.dev"           || fail "watched Role missing working rules"
 echo "$ns_watched" | grep -q "events.k8s.io"                    || fail "watched Role missing events.k8s.io rights"

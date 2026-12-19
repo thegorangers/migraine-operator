@@ -24,6 +24,8 @@ make lint-fix      # autofix where possible
 make verify-docs   # all Markdown links, examples, make targets, and condition reasons
 make scan-secrets  # pinned Gitleaks v8.30.1 full-history + current-tree scan (redacted)
 make test-gitleaks # positive/negative secret-detection fixtures (also part of make test)
+make scan-manifests # render production overlays and run Trivy misconfig checks (needs trivy)
+make test-trivy    # verify rendered Trivy scan + narrow KSV-0114 exception (needs trivy)
 make test-release-verification  # release-candidate verifier positive/negative fixtures
 make release-dry-run  # local non-publishing candidate build + verification (needs ko + cosign)
 ```
@@ -53,6 +55,33 @@ A new feature should land with at least unit coverage; controller-level changes 
 3. Update `CHANGELOG.md` under `## [Unreleased]` (Keep-a-Changelog format) — `Added` / `Changed` / `Fixed` / `Security` / `Removed` as appropriate. During a release, the maintainer moves `[Unreleased]` to a dated version heading following [`RELEASE.md`](RELEASE.md); there is no automated changelog rewrite target.
 4. Run `make manifests generate lint test verify-docs scan-secrets` locally before pushing.
 5. Fill in the PR template. Flag breaking changes explicitly (CRD schema, RBAC, manifest layout).
+
+## Private CLI checkout in CI
+
+The Kind e2e suite (`test-e2e.yml`) builds the real migration image from the
+exact commit pinned by `MIGRAINE_CLI_REF` in the private `thegorangers/migraine`
+repository. GitHub's default `GITHUB_TOKEN` is scoped only to
+`thegorangers/migraine-operator`, so cross-repository checkout fails with
+`Repository not found` unless a read-only token is configured. The workflow
+fails fast with an explicit error if the secret is missing — it never skips the
+e2e suite silently.
+
+**Maintainer setup (one-time):**
+
+1. Create a fine-grained personal access token with resource owner
+   `thegorangers`, repository access restricted to `thegorangers/migraine`
+   only, and **Contents: Read-only** permission (no write or admin scopes).
+2. In `thegorangers/migraine-operator`, go to **Settings → Secrets and
+   variables → Actions → New repository secret**.
+3. Set the secret name to **`MIGRAINE_READ_TOKEN`** and paste the token value.
+   Never commit the token or print it in workflow logs.
+4. Re-run the failed **E2E Tests** workflow. Note that GitHub does not expose
+   repository secrets to pull requests opened from forks; re-run the job after
+   pushing the branch to the origin repository.
+
+Once `thegorangers/migraine` is made public, the guard step and the
+`token: ${{ secrets.MIGRAINE_READ_TOKEN }}` override can be removed so the
+checkout uses the default `GITHUB_TOKEN` again.
 
 ## License and third-party notices
 
