@@ -30,23 +30,37 @@ fi
 trap 'rm -f "$KUBECONFIG"; cleanup' EXIT
 
 # For an unpublished dry-run candidate, load the locally built tarball into
-# the cluster and alias the exact verified digest in containerd so the
-# digest-pinned manifest can run without pushing to a remote registry.
+# the cluster. A Docker-archive import re-serializes the manifest, so its
+# containerd digest differs from the ko registry digest; moreover a private
+# GHCR package rejects anonymous pulls by @sha256:. Run the smoke pod against
+# the loaded immutable version tag while asserting the bundle itself pinned
+# the exact verified candidate digest.
+DEPLOY_IMAGE_REF="$IMAGE_REF"
 if [[ -f "$CANDIDATE_DIR/operator.tar" ]]; then
   "$KIND_BIN" load image-archive "$CANDIDATE_DIR/operator.tar" --name "$CLUSTER"
   TAGGED_REF=$(tar -xOf "$CANDIDATE_DIR/operator.tar" manifest.json | jq -r '.[0].RepoTags[0]')
-  for node in $("$KIND_BIN" get nodes --name "$CLUSTER"); do
-    docker exec "$node" ctr -n k8s.io images tag --force "$TAGGED_REF" "$IMAGE_REF" >/dev/null
-  done
+  DEPLOY_IMAGE_REF="$TAGGED_REF"
 fi
 
-"$KUBECTL" apply -f "$CANDIDATE_DIR/$BUNDLE"
-"$KUBECTL" -n migraine-operator-system rollout status deployment/migraine-operator-controller-manager --timeout="$TIMEOUT"
+RENDERED_BUNDLE=$(mktemp "${TMPDIR:-/tmp}/migraine-smoke-bundle.XXXXXX.yaml")
+trap 'rm -f "$KUBECONFIG" "$RENDERED_BUNDLE"; cleanup' EXIT
+sed "s|${IMAGE_REF}|${DEPLOY_IMAGE_REF}|g" "$CANDIDATE_DIR/$BUNDLE" > "$RENDERED_BUNDLE"
+grep -qF "$IMAGE_REF" "$CANDIDATE_DIR/$BUNDLE" || {
+  echo "FAIL: install bundle did not pin verified candidate image '$IMAGE_REF'" >&2
+  exit 1
+}
+
+"$KUBECTL" apply -f "$RENDERED_BUNDLE"
+if ! "$KUBECTL" -n migraine-operator-system rollout status deployment/migraine-operator-controller-manager --timeout="$TIMEOUT"; then
+  "$KUBECTL" -n migraine-operator-system get pods -o wide >&2 || true
+  "$KUBECTL" -n migraine-operator-system describe pods >&2 || true
+  exit 1
+fi
 
 ACTUAL_IMAGE=$("$KUBECTL" -n migraine-operator-system get deployment migraine-operator-controller-manager \
   -o jsonpath='{.spec.template.spec.containers[?(@.name=="manager")].image}')
-if [[ "$ACTUAL_IMAGE" != "$IMAGE_REF" ]]; then
-  echo "FAIL: cluster deployment image '${ACTUAL_IMAGE}' != verified candidate '${IMAGE_REF}'" >&2
+if [[ "$ACTUAL_IMAGE" != "$DEPLOY_IMAGE_REF" ]]; then
+  echo "FAIL: cluster deployment image '${ACTUAL_IMAGE}' != expected '${DEPLOY_IMAGE_REF}'" >&2
   exit 1
 fi
 

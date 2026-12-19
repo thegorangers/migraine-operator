@@ -157,4 +157,13 @@ for tar in operator.tar migrainectl.tar; do
 done
 printf 'PASS: workflow tag passthrough and PR image scans wired\n'
 
+# Kind smoke: unpublished tarball runs must use the loaded immutable tag while
+# still asserting the bundle pinned the verified @sha256: digest.
+SMOKE_SCRIPT="$REPO_ROOT/hack/smoke-kind-candidate.sh"
+grep -qF 'DEPLOY_IMAGE_REF="$TAGGED_REF"' "$SMOKE_SCRIPT" \
+  || { echo "FAIL: smoke-kind-candidate.sh must deploy the loaded immutable tag for local tarballs" >&2; exit 1; }
+grep -qF 'grep -qF "$IMAGE_REF" "$CANDIDATE_DIR/$BUNDLE"' "$SMOKE_SCRIPT" \
+  || { echo "FAIL: smoke-kind-candidate.sh must verify the bundle pins the verified digest" >&2; exit 1; }
+printf 'PASS: Kind smoke pins verified digest and runs loaded tarball tag\n'
+
 printf 'All release-verification self-tests passed.\n'
