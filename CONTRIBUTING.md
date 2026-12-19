@@ -21,8 +21,11 @@ make test          # unit + envtest (controller integration)
 make test-e2e      # e2e via kind (test/e2e/, ginkgo)
 make lint          # golangci-lint v2.12.2
 make lint-fix      # autofix where possible
-make verify-docs   # docs examples, links, make targets, and condition reasons
-make release-dry-run  # local non-publishing candidate build + verification
+make verify-docs   # all Markdown links, examples, make targets, and condition reasons
+make scan-secrets  # pinned Gitleaks v8.30.1 full-history + current-tree scan (redacted)
+make test-gitleaks # positive/negative secret-detection fixtures (also part of make test)
+make test-release-verification  # release-candidate verifier positive/negative fixtures
+make release-dry-run  # local non-publishing candidate build + verification (needs ko + cosign)
 ```
 
 Run `make manifests generate` after touching any `*_types.go` or kubebuilder marker. CI will fail otherwise.
@@ -47,9 +50,19 @@ A new feature should land with at least unit coverage; controller-level changes 
 
 1. Open an issue first (or link an existing one). For anything that changes the CRD API, RBAC, or operator behavior in a user-visible way, file an issue with the `rfc:` prefix and a short design sketch before coding.
 2. Branch off `main`. Keep PRs small.
-3. Update `CHANGELOG.md` under `## [Unreleased]` (Keep-a-Changelog format) — `Added` / `Changed` / `Fixed` / `Security` / `Removed` as appropriate. Releases (`make release`) only flip `[Unreleased]` to a dated version.
-4. Run `make manifests generate lint test` locally before pushing.
+3. Update `CHANGELOG.md` under `## [Unreleased]` (Keep-a-Changelog format) — `Added` / `Changed` / `Fixed` / `Security` / `Removed` as appropriate. During a release, the maintainer moves `[Unreleased]` to a dated version heading following [`RELEASE.md`](RELEASE.md); there is no automated changelog rewrite target.
+4. Run `make manifests generate lint test verify-docs scan-secrets` locally before pushing.
 5. Fill in the PR template. Flag breaking changes explicitly (CRD schema, RBAC, manifest layout).
+
+## License and third-party notices
+
+Project source is licensed under **Apache-2.0** (see [`LICENSE`](LICENSE) and
+`hack/boilerplate.go.txt`). Keep the Apache-2.0 header on new Go files. Direct
+dependencies are permissive-licensed (Apache-2.0, MIT, BSD, ISC); the exact
+third-party package set and license metadata for each published image are
+shipped in the signed SPDX SBOMs (`sbom-operator.spdx.json` and
+`sbom-migrainectl.spdx.json`) — update dependency notices through `go.mod`
+and regenerate the SBOM rather than hand-editing license lists.
 
 ## RFCs
 

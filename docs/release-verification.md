@@ -26,9 +26,9 @@ A release candidate (`vX.Y.Z-rcN`) is marked as a GitHub prerelease and never mo
    - an install bundle referencing a floating tag instead of the verified digest;
    - an unsigned SBOM or provenance file, or a signed provenance file altered after signing.
 4. Runs `make release-dry-run` (`hack/release-dry-run.sh`). This extracts `git archive HEAD` into a temporary directory, builds both release images (`migraine-operator` and `migrainectl`) plus the `migrainectl` binary archives with `ko build --push=false` and `go build`, renders `dist/install.yaml` through the same `hack/render-release-bundle.sh` full-reference contract used by `release-bundle`, writes the SPDX SBOMs, SLSA provenance statements, and `checksums.txt`, and signs the checksums, SBOMs, and provenance with an ephemeral throwaway cosign key. It pushes nothing and uses no real signing identity or repository secret.
-5. Scans Go dependencies with `govulncheck` (`make scan-deps`) and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
+5. Scans Go dependencies with `govulncheck` (`make scan-deps`), scans the full Git history (`--all`) and the tracked working tree with pinned Gitleaks `v8.30.1` (`make scan-secrets`, checksum-verified CLI, `--redact=100`), and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
 
-After the image release, the digest-pinned bundle (`release-bundle`), and all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt` (covering `install.yaml` and the `migrainectl` archives), signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release. Post-release, `release-verify.yml` verifies the cosign image signatures, `slsaprovenance1` and `spdxjson` attestations (including subject-digest and release-SBOM equality), and the `checksums.txt` Sigstore bundle.
+After the image release, the digest-pinned bundle (`release-bundle`), and all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt` (covering `install.yaml` and the `migrainectl` archives), signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release. Post-release, `release-verify.yml` verifies the cosign image signatures, `slsaprovenance1` and `spdxjson` attestations (including subject-digest and release-SBOM equality), and the `checksums.txt` Sigstore bundle plus its explicit `install.yaml` digest-pin check.
 
 The same verifier runs in `test.yml` on every pull request, followed by `hack/smoke-kind-candidate.sh`, which creates a fresh Kind cluster, loads the dry-run image archive, applies the digest-pinned bundle, waits for the controller rollout and webhook CA injection, and runs `kubectl apply --dry-run=server` on the sample `MigraineRelease`.
 
@@ -88,6 +88,23 @@ gh attestation verify \
   oci://ghcr.io/thegorangers/migraine-operator:<version>
 ```
 
+`cosign verify-attestation` only proves that *an* attestation of that type is
+signed by the release workflow; to prove the attested subject and SBOM match
+the image you are deploying, assert the digest and compare the predicates as
+`release-verify.yml` does:
+
+```bash
+REPO=ghcr.io/thegorangers/migraine-operator
+REF="$REPO:<version>"
+DIGEST=$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' | jq -r '.digest')
+PINNED="$REPO@$DIGEST"
+cosign verify-attestation --type slsaprovenance1 \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$PINNED"
+cosign download attestation --predicate-type=https://slsa.dev/provenance/v1 "$PINNED" \
+  | jq -e --arg d "${DIGEST#sha256:}" 'any(.payload | @base64d | fromjson | .subject[]?.digest.sha256; . == $d)' >/dev/null
+```
+
 Record the resolved digest from `cosign` or `docker buildx imagetools inspect` and pin it in your cluster manifests:
 
 ```bash
@@ -114,6 +131,9 @@ The server-side dry-run exercises the validating and conversion webhooks, which 
 make test-release-verification   # positive + negative fixtures
 make release-dry-run             # non-publishing build, sign and verify
 make scan-deps                   # govulncheck (pinned in Makefile)
+make scan-secrets                # Gitleaks full-history (--all) + current-tree scan (redacted)
+make test-gitleaks               # negative secret-detection + report-redaction fixtures
+make verify-docs                 # Markdown links, make targets, YAML examples, CI scan wiring
 ```
 
 Local Kind smoke testing requires pulling `kindest/node` and the base image into Docker, so make sure you have a few GB of free disk space before running `hack/smoke-kind-candidate.sh`.
@@ -122,6 +142,7 @@ Local Kind smoke testing requires pulling `kindest/node` and the base image into
 
 - `govulncheck` (pinned via `GOVULNCHECK_VERSION` in `Makefile`) runs in `lint.yml` (`security-scan`) and `release.yml` (`verify-candidate`). A reachable vulnerability fails the build; unreachable module requirements are still upgraded when a compatible fix exists.
 - Trivy (`aquasecurity/trivy-action@v0.36.0`) scans dependencies, Dockerfiles, Kubernetes manifests, secrets, and the built container image tarballs on the same jobs. CRITICAL and HIGH findings fail the job even when no upstream fix has been published yet.
+- Gitleaks (`GITLEAKS_VERSION ?= v8.30.1` in `Makefile`) is installed by `hack/install-gitleaks.sh` against SHA-256 digests pinned in the repository, avoiding the separate Gitleaks Action license. `.github/workflows/gitleaks.yml` checks out with `fetch-depth: 0` and runs `make scan-secrets` on every PR and push to `main`; any finding fails closed, and redacted JSON + SARIF reports are uploaded as workflow artifacts (`if: always()`). No `.gitleaksignore` or allowlist rules are needed for the current tree; dummy tokens in `hack/test-gitleaks.sh` are generated at runtime in a temporary repository.
 - The build toolchain is pinned to `go1.26.12` (with `golang.org/x/net v0.64.0`), which is the supported Go 1.26 release line and clears the earlier Go 1.25 standard library and x/net advisories.
 - Dependabot (`.github/dependabot.yml`) opens weekly update PRs for Go modules, GitHub Actions, and the Dockerfile base image. `.ko.yaml` pins `gcr.io/distroless/static:nonroot` by multi-arch index digest so a base-image change is always an explicit, reviewable diff.
 - A finding that cannot be fixed immediately may be added to `.trivyignore` only with an owner, a linked issue explaining why the vulnerable path is unreachable or the risk is accepted, and an expiry date at most 30 days out. Expired or unexplained suppressions must be removed and the release blocked.

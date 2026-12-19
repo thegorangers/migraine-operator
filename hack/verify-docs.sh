@@ -7,11 +7,15 @@
 #   5. Every Ready-condition Reason constant in api/v1 is documented.
 #   6. test-e2e.yml fetches full history and guards refs/tags/v1.6.0 before e2e.
 #   7. State-machine, Job-hash, replacement, and alert text match controller behavior.
+#   8. Gitleaks CI wiring, redaction defaults, and v2.0.0-rc.1 public-readiness docs.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-DOCS=(README.md docs/guarantees.md docs/production.md docs/upgrade.md)
+DOCS=(README.md SECURITY.md RELEASE.md CONTRIBUTING.md ROADMAP.md CHANGELOG.md)
+while IFS= read -r doc; do
+  DOCS+=("$doc")
+done < <(git ls-files 'docs/*.md' 'docs/**/*.md' | sort)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 for f in "${DOCS[@]}"; do
@@ -59,7 +63,12 @@ check_make_cmds() {
     [[ -n "$target" ]] || continue
     grep -qxF "$target" <<<"$make_targets" \
       || fail "$doc references non-existent make target '$target'"
-  done < <(grep -oE 'make[[:space:]]+[a-zA-Z0-9_.=-]+([[:space:]]+[A-Za-z0-9_.=-]+)*' "$doc" | sort -u || true)
+  done < <({
+    # Inline backticked commands and command lines in fenced/indented blocks;
+    # avoids matching prose such as "make sure" or "make the release".
+    grep -oE '`make[[:space:]]+[a-zA-Z0-9_.=-]+([[:space:]]+[A-Za-z0-9_.=-]+)*' "$doc" | sed 's/^`//' || true
+    grep -E '^[[:space:]]*make[[:space:]]+[a-zA-Z0-9_.-]+' "$doc" || true
+  } | sort -u)
 }
 for doc in "${DOCS[@]}"; do
   check_make_cmds "$doc"
@@ -69,8 +78,10 @@ done
 check_apply_paths() {
   local doc=$1 p
   while IFS= read -r p; do
-    p=${p%)}; p=${p%\`}; p=${p%,}
-    [[ "$p" == http* || "$p" == -* || "$p" == *\<* ]] && continue
+    p=$(sed -E 's/[`),.;]+$//' <<<"$p")
+    [[ "$p" == http* || "$p" == /* || "$p" == "~"* || "$p" == -* || "$p" == *\<* ]] && continue
+    # Downloaded or locally rendered release bundle (not committed to git).
+    [[ "$p" == "install.yaml" || "$p" == "dist/install.yaml" ]] && continue
     [[ -e "$p" ]] || fail "$doc runs kubectl apply on missing path '$p'"
   done < <(grep -oE 'kubectl apply -(f|k)[[:space:]]+[^[:space:]]+' "$doc" | awk '{print $NF}' || true)
 }
@@ -181,5 +192,38 @@ if grep -qE 'before any status write|without calling `updateStatus`' docs/guaran
 fi
 require_bullet_tokens docs/guarantees.md '- **Pre-Job tag errors are `Failed`' 'source-error' \
   '`status.phase`' '`Ready`' '`status.archiveError`'
+
+# 8. Public-readiness: Gitleaks gate wiring, v2.0.0-rc.1 consistency, license,
+#    and no links to gitignored internal design docs.
+for doc in "${DOCS[@]}"; do
+  if grep -qE '\]\([^)]*docs/(plans|superpowers)/' "$doc"; then
+    fail "$doc links to internal docs/plans or docs/superpowers content that is not published"
+  fi
+done
+
+GL_WF=.github/workflows/gitleaks.yml
+[[ -f "$GL_WF" ]] || fail "missing $GL_WF"
+grep -qE 'fetch-depth:[[:space:]]*0' "$GL_WF" || fail "$GL_WF must set fetch-depth: 0 for full-history scanning"
+grep -qF 'make scan-secrets' "$GL_WF" || fail "$GL_WF must run make scan-secrets"
+grep -qF 'if: always()' "$GL_WF" || fail "$GL_WF must upload redacted reports even when the scan fails"
+if grep -qF 'gitleaks/gitleaks-action' "$GL_WF"; then
+  fail "$GL_WF must not depend on gitleaks-action (separate license)"
+fi
+grep -qF 'GITLEAKS_VERSION ?= v8.30.1' Makefile || fail "Makefile must pin GITLEAKS_VERSION v8.30.1"
+grep -qF -- '--redact=100' hack/scan-secrets.sh || fail "hack/scan-secrets.sh must force --redact=100"
+grep -qF -- '--log-opts="--all"' hack/scan-secrets.sh || fail "hack/scan-secrets.sh must default to full-history --all"
+grep -qF 'test-gitleaks.sh' Makefile || fail "Makefile must run Gitleaks negative fixtures"
+
+for doc in SECURITY.md docs/compatibility.md RELEASE.md ROADMAP.md; do
+  grep -qF 'v2.0.0-rc.1' "$doc" || fail "$doc must identify the v2.0.0-rc.1 release candidate"
+done
+if grep -qF 'v1.7.x' SECURITY.md docs/compatibility.md; then
+  fail "support docs still reference the unshipped v1.7.x line"
+fi
+if grep -qF 'migrainectl_v<' docs/migrainectl/README.md; then
+  fail "docs/migrainectl/README.md tarball name must omit the leading 'v' from <version>"
+fi
+[[ -f LICENSE ]] || fail "missing root LICENSE file"
+head -3 LICENSE | grep -q 'Apache License' || fail "LICENSE must contain the Apache-2.0 text"
 
 echo "docs and examples: OK"

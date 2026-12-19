@@ -8,6 +8,7 @@ spec:
   source:
     image: registry.example.com/my-service
     path: /migrations
+  # :alpine is a floating convenience tag; pin a released v2 CLI tag or @sha256: digest in production.
   migraineImage: ghcr.io/thegorangers/migraine:alpine
   dsn:
     secretRef:

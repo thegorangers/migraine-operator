@@ -50,11 +50,13 @@ From v1.1 the operator manages its own webhook serving cert + CA bundle injectio
 
 ### Deploy operator
 
-For a published release, apply the signed, digest-pinned bundle from the
-GitHub Release (verify the image signature as described in
-[RELEASE.md](RELEASE.md)):
+For a published release (candidate: `v2.0.0-rc.1`), download the digest-pinned
+`install.yaml` and `checksums.txt*` from the GitHub Release, verify the signed
+checksums and image attestations **before** applying (step-by-step commands in
+[docs/release-verification.md](docs/release-verification.md) and
+[RELEASE.md](RELEASE.md)), then:
 
-    kubectl apply -f https://github.com/thegorangers/migraine-operator/releases/download/<release-tag>/install.yaml
+    kubectl apply -f install.yaml
 
 To build and deploy a checkout into a local Kind cluster (note that
 `make deploy IMG=...` mutates `config/manager/kustomization.yaml` and pulls
@@ -90,12 +92,14 @@ floating `:alpine` tag.
 
 The operator serves three CRD versions under `migraine.gorangers.dev`:
 
-- `v1` — **storage version and conversion hub** since the v1 production-readiness release. Use it for all new manifests.
+- `v1` — **storage version and conversion hub** since Operator `v2.0.0` (candidate `v2.0.0-rc.1`). Use it for all new manifests.
 - `v1beta1` — storage hub prior to `v1`; still served for backward compatibility.
 - `v1alpha1` — original served version; still served for backward compatibility.
 
 All three versions round-trip through the `/convert` webhook without losing
-spec or status fields (including explicit zero values and `status.attempt`).
+spec or status fields (including explicit zero values and `status.attempt`),
+and the validating/defaulting webhooks enforce the same rules on **all three
+served versions** (`failurePolicy: Fail`).
 Existing `v1alpha1` and `v1beta1` resources keep working across the upgrade
 from `v1.6.0`; removing a served version is reserved for a future major release.
 
@@ -153,14 +157,17 @@ namespace: migraine-operator-system
 namePrefix: migraine-operator-
 
 resources:
-  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v2.0.0
-  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v2.0.0
-  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v2.0.0
-  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v2.0.0
+  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v2.0.0-rc.1
+  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v2.0.0-rc.1
+  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v2.0.0-rc.1
+  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v2.0.0-rc.1
 
 components:
-  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v2.0.0
+  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v2.0.0-rc.1
 ```
+
+(Replace `v2.0.0-rc.1` with the verified stable tag or commit SHA when
+upgrading to a later release.)
 
 Effect: `replicas: 2`, `PodDisruptionBudget` with `minAvailable: 1`, soft
 `podAntiAffinity` (hostname topology, preferred), all rendered under your
@@ -313,9 +320,20 @@ Common causes: SQL errors in migration files, database connection issues, permis
 ### Build and test
 
     make manifests generate
-    go test ./... -v
+    make test          # unit + envtest, kustomize render checks, docs gate, Gitleaks fixtures
+    make lint          # golangci-lint
+    make verify-docs   # Markdown links, make targets, YAML examples, CI scan wiring
+    make scan-secrets  # full-history (--all) + current-tree Gitleaks scan (redacted)
+    make test-gitleaks # prove Gitleaks detects history/tree leaks and redacts reports
 
 ### Run locally
 
     make install   # Install CRDs
     make run       # Run controller outside cluster
+
+## License
+
+Licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).
+Released container images carry signed SPDX SBOMs (`sbom-operator.spdx.json`,
+`sbom-migrainectl.spdx.json`) recording the exact third-party dependency
+versions and licenses; see [CONTRIBUTING.md](CONTRIBUTING.md#license-and-third-party-notices).

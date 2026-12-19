@@ -10,8 +10,11 @@ remediations:
 |---|---|---|
 | `MigrationsApplied` | Terminal success. Status.Phase=Applied. | None. |
 | `MigrationRunning` | Job in flight (default in-progress reason) | Wait. Sustained >15 min for a small migration → check Pod logs. |
-| `ConfigMapNotFound` | `tagFrom` ConfigMap is missing, the key is absent, or its value is empty (`Phase=Failed` before any Job is created) | Verify the release/tag ConfigMap was created and populated by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. Recovers automatically once the key is set. |
-| `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` key is empty or missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
+| `ConfigMapNotFound` | `tagFrom` or a configured `deployIdFrom` ConfigMap is missing, unreadable, or its key is absent/empty (`Phase=Failed` before any Job is created; fails closed without creating a Job) | Verify the release/tag (or `deployIdFrom`) ConfigMap was created and populated by your CI deploy job. Recovers automatically once the key is set. While a Job is `Running`, this error never interrupts the active attempt. |
+| `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` ConfigMap is missing, or the key is empty/missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
+| `MigrationQueued` | Previous Job finished while desired inputs had changed; the follow-up Job starts on the next reconcile | Transient if brief. If sustained (>15 min), check `source.configMapRef` exists and contains a valid uncompressed `migrations.tar.b64`, and inspect operator logs. |
+| `MigrationJobReplaced` | A Job with the expected deterministic name exists but its owner UID, run-fingerprint annotation, or semantic Job/Pod spec does not match — or a `Running` Job's live UID differs from `status.observedJobUID` | Fails closed; never deletes or adopts the unexpected Job automatically. Inspect the conflicting Job and its owner before deleting it to let the operator recreate the expected Job. |
+| `MigrationConfigError` | Migration Pod cannot start due to a missing or invalid Secret key reference (`Phase=Running`) | Check `spec.dsn.secretRef` (name and key) exists in the release namespace and matches the Secret's keys. |
 | `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — the image is pulled with a per-namespace pull secret, so it has to exist in every namespace a release runs in, and be named in `spec.imagePullSecrets`. |
 | `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. If the namespace has a `ResourceQuota` that mandates limits, the pod is being rejected outright: set `spec.jobResources.limits`. |
 | `MigrationRunningLong` | Job still running after 30 min — possibly blocked on a database lock | Check the pod logs, then `pg_stat_activity` and `pg_locks` for a blocking transaction. Nothing is terminated; the migration keeps running. |
@@ -169,19 +172,24 @@ reconciler refused to retry until `tag` / `migrationTag` /
 `migrationsHash` changed. The workaround was to trigger a no-op redeploy
 just to free the reconciler.
 
-Starting v0.10.0, the reconciler checks Job liveness as part of the
+Starting v0.10.0 — and retained in the current `v2.0.0-rc.1` candidate, now
+backed by `status.attempt` — the reconciler checks Job liveness as part of the
 Failed-phase no-op:
 
-- If the recorded `Status.JobName` is `NotFound` in the cluster, or
-- If a Job by that name has a different `UID` than `Status.ObservedJobUID`,
+- If the recorded `status.attempt.jobName` (or legacy `status.jobName`) is
+  `NotFound` in the cluster, or
+- If a Job by that name has a different `UID` than the recorded Job UID,
 
-the reconciler treats the Job as gone and re-creates. The
-`migraine_release_recovery_total{namespace, name}` counter increments
-once per recovery; observe it via the operator's `/metrics` endpoint.
+the reconciler treats the Job as gone, increments the
+`migraine_release_recovery_total{namespace, name}` counter, and starts the
+normal creation path. A fresh Job is created when the deterministic name is
+free; a replacement Job already occupying that name is adopted only after
+passing the owner-UID, full run-fingerprint, and semantic Job/Pod spec
+checks (otherwise the release fails closed with `MigrationJobReplaced`).
 
 Skip-if-unchanged semantics are preserved when the Job IS alive — a
-Failed MigraineRelease with an alive Job still waits for a tag/hash
-change (the original intended behavior).
+Failed MigraineRelease with an unchanged alive Job still waits for a
+tag/hash/`deployId`/`sourceIdentity` change.
 
 ## When recovery doesn't fire
 

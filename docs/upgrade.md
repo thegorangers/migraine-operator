@@ -81,7 +81,14 @@ kubectl get crd migrainereleases.migraine.gorangers.dev \
     transitions to `Pending` (`Reason=MigrationQueued`) so the next reconcile
     runs the current desired state with a full `status.attempt`.
 - **Previously `Applied` releases:** no Job is created when the resolved tag,
-  migration tag, and catalogue hash match the stored status.
+  migration tag, and catalogue hash match the stored status. One exception:
+  image-sourced releases whose recorded `status.attempt` predates
+  `sourceIdentity` re-run once so the controller can record and verify the
+  resolved `image=<image>|path=<path>` identity.
+- **Admission across all served versions:** validating and defaulting webhooks
+  cover `v1`, `v1alpha1`, and `v1beta1` during and after the upgrade. Invalid
+  creates/updates (and DSN Secret renames) are rejected identically on every
+  served version; the `/convert` webhook continues serving round-trips.
 - **Previously `Failed` releases:** `phase: Failed`, `currentTag`, `jobName`,
   `observedJobUID`, and the full `status.conditions` array (including
   `observedGeneration` and `lastTransitionTime`) survive the storage switch
@@ -129,8 +136,8 @@ spec:
 
 - **No field renames or removals:** changing `apiVersion` to
   `migraine.gorangers.dev/v1` is sufficient for existing manifests.
-- **Support window:** `v1alpha1` and `v1beta1` remain served for the entire v1
-  line. Removing a served CRD version is a breaking change reserved for a
+- **Support window:** `v1alpha1` and `v1beta1` remain served for the entire
+  Operator `v2` line. Removing a served CRD version is a breaking change reserved for a
   future major release (see [RELEASE.md](../RELEASE.md)).
 
 ## 4. Rolling back the operator

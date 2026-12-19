@@ -228,7 +228,7 @@ After a forced delete, check `pg_stat_activity`, `migraine_revisions`, and
 | Pair | Supported contract in this release |
 |---|---|
 | CRD `v1` ↔ `v1alpha1` / `v1beta1` | `migraine.gorangers.dev/v1` is the storage version and conversion hub. `v1alpha1` and `v1beta1` remain served spokes; conversion preserves every spec and status field, including explicit zero pointers and `status.attempt`. |
-| Served-version deprecation | Dropping `v1alpha1` or `v1beta1` is reserved for a future major release; both are retained throughout the v1 line. New manifests should use `v1`. |
+| Served-version deprecation | Dropping `v1alpha1` or `v1beta1` is reserved for a future major release; both are retained throughout the Operator `v2` line, with validating/defaulting admission enforced on all three served versions. New manifests should use `v1`. |
 | Operator ↔ migraine CLI image | Set `spec.migraineImage` to a released CLI version (not a floating tag in production) that includes strict `apply` integrity and `migraine repair` support. Older CLI images still run, but strict hash enforcement and the repair journal are CLI-side guarantees. |
 | Owner references ↔ `v1.6.0` Jobs | Jobs and archives created by `v1.6.0` (`v1alpha1` owner references) are adopted and archived safely after upgrading to the `v1` controller. |
 | Kubernetes / PostgreSQL | Kubernetes 1.27+ (uses `batch.kubernetes.io/job-name` pod labels with legacy fallback); PostgreSQL versions supported by the selected migraine CLI image. |
@@ -247,6 +247,9 @@ image/path identity changes), admission validation/defaulting across `v1`,
 finalizers, HA during a live migration, scale budgets, and the previous CLI
 tracking-schema upgrade. Admission bridging, semantic Job-spec adoption, and
 fail-closed `deployIdFrom` regressions are covered by `make test`.
+Repository secret hygiene is gated separately by `make scan-secrets` and
+`make test-gitleaks` (pinned Gitleaks `v8.30.1` over `--all` history and the
+tracked working tree, with redacted JSON/SARIF reports and negative fixtures).
 
 | ID | Contract | Limitations | Owner | Test command | Test name | Docs | Status |
 |---|---|---|---|---|---|---|---|

@@ -4,8 +4,12 @@
 
 After any release of `migraine-operator` (or any other operator whose chart
 renders a CRD) that **renames the CRD API group**, e.g. operator v1.3's
-`migraine.thegorangers.com` → `migraine.gorangers.dev` cutover, or the future
-v2.0 `v1alpha1` → `v1` storage-version switch.
+`migraine.thegorangers.com` → `migraine.gorangers.dev` cutover.
+
+> **Not needed for Operator `v2.0.0`:** the move from CRD `v1alpha1`/`v1beta1`
+> to `v1` stays inside the same API group (`migraine.gorangers.dev`) and is
+> bridged by the operator's `/convert` webhook; Helm storage Secrets do not
+> need a group rewrite for that upgrade.
 
 Symptom: `helm upgrade <release>` fails with
 

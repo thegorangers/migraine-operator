@@ -158,8 +158,8 @@ make manifests generate
 
 # 2. Build & deploy
 export IMG=<registry>/<project>:tag
-make docker-build docker-push IMG=$IMG  # Or: kind load docker-image $IMG --name <cluster>
-make deploy IMG=$IMG
+make ko-build IMG=$IMG                 # Build and push multi-arch image (or: make docker-build IMG=$IMG && docker push $IMG)
+make deploy IMG=$IMG                   # For local Kind: make docker-build IMG=$IMG && kind load docker-image $IMG --name <cluster>
 
 # 3. Test
 kubectl apply -k config/samples/
@@ -298,7 +298,7 @@ helm install my-release ./<output-dir>/chart/ --namespace <ns> --create-namespac
 
 ```bash
 export IMG=<registry>/<project>:<version>
-make docker-build docker-push IMG=$IMG
+make ko-build IMG=$IMG                 # Or: make docker-build IMG=$IMG && docker push $IMG
 ```
 
 ## References

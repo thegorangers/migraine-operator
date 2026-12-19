@@ -2,15 +2,15 @@
 
 This page defines the supported combinations of `migraine-operator`, the
 `migraine` CLI, the `MigraineRelease` CRD, Kubernetes, and PostgreSQL for the
-v2 production line (`v2.0.0`, candidate will be tagged `v2.0.0-rc.1`).
+v2 production line (`v2.0.0`; the proposed release candidate is `v2.0.0-rc.1`).
 
 ## Release and upgrade matrix
 
 | Component | Supported versions | Notes |
 | --- | --- | --- |
-| Operator | `v2.0.0` (candidate will be tagged `v2.0.0-rc.1`); upgrade from `v1.6.0` verified | Previous line `v1.6.0` is the upgrade baseline. Downgrading a CRD whose storage version is already `v1` back to `v1.6.0` is **not supported** (see [upgrade.md](upgrade.md#4-rolling-back-the-operator)). |
-| CRD API group `migraine.gorangers.dev` | `v1` (storage + conversion hub), `v1beta1` (served), `v1alpha1` (served) | All three round-trip through `/convert` without losing spec or status fields. New manifests must use `v1`. Removing a served version is reserved for a future major (`v3.0.0` or later). |
-| `migraine` CLI image (`spec.migraineImage`) | `v2.0.0` line (candidate will be tagged `v2.0.0-rc.1`) recommended; `>= v1.3.0` for basic apply | Strict `h2` catalogue verification and the durable `migraine repair` journal require CLI `>= v2.0.0`. The field defaults to the floating `ghcr.io/thegorangers/migraine:alpine`; **pin an explicit released tag or `@sha256:` digest in production**. |
+| Operator | `v2.0.0` (proposed candidate `v2.0.0-rc.1`); upgrade from `v1.6.0` verified | Previous line `v1.6.0` is the upgrade baseline. Downgrading a CRD whose storage version is already `v1` back to `v1.6.0` is **not supported** (see [upgrade.md](upgrade.md#4-rolling-back-the-operator)). |
+| CRD API group `migraine.gorangers.dev` | `v1` (storage + conversion hub), `v1beta1` (served), `v1alpha1` (served) | All three round-trip through `/convert` without losing spec or status fields, and validating/defaulting admission webhooks enforce the same rules on all three served versions (`failurePolicy: Fail`). New manifests must use `v1`. Removing a served version is reserved for a future major (`v3.0.0` or later). |
+| `migraine` CLI image (`spec.migraineImage`) | `v2.0.0` line (proposed candidate `v2.0.0-rc.1`, pinned in Operator CI at commit `51962d1`) recommended; `>= v1.3.0` for basic apply | Strict `h2` catalogue verification and the durable `migraine repair` journal require a `v2` CLI build. The field defaults to the floating `ghcr.io/thegorangers/migraine:alpine`; **pin an explicit released tag or `@sha256:` digest in production**. |
 | CLI tracking schema | `migraine_revisions` + `migraine_repair_operations` | Created automatically by CLI `>= v2.0.0` on first run. Additive: existing `migraine_revisions` rows from `v1.3.x` / `v1.4.0-rc.1` are preserved. Never edit the tracking tables by hand. |
 | Kubernetes | `1.27+` (verified on `1.34.0` in Kind) | Conversion + validating webhooks fail closed (`failurePolicy: Fail`). The operator embeds its own certificate controller; `cert-manager` is not required. |
 | PostgreSQL | `14+` (verified on `16-alpine`) | Uses PostgreSQL advisory locks for single-writer serialization. Take a tested backup / PITR before applying or rolling back migrations — migraine does not replace backups. |

@@ -7,13 +7,14 @@
 
 | Version | Supported | Window |
 | --- | --- | --- |
-| Latest minor (`v1.7.x`, including its release candidates until superseded) | :white_check_mark: | Full support |
-| Immediately preceding minor (`v1.6.x`) | :white_check_mark: (critical/high only) | 30 days after the next minor ships |
+| Current release line (`v2.0.0-rc.1` candidate, then `v2.0.x`) | :white_check_mark: | Full support; the release candidate receives fixes until superseded |
+| Immediately preceding minor (`v1.6.x`) | :white_check_mark: (critical/high only) | 30 days after `v2.0.0` ships |
 | Older releases (`< v1.6.0`, early access) | :x: | Please upgrade |
 
 Served CRD versions (`v1`, `v1beta1`, `v1alpha1`) remain supported for the
-entire Operator `v1` line; removing a served version requires a future major
-release.
+entire Operator `v2` line; removing a served version requires a future major
+release. Validating and defaulting admission webhooks cover all three served
+versions and fail closed (`failurePolicy: Fail`).
 
 ## Reporting a Vulnerability
 
@@ -86,3 +87,20 @@ Secret, which is injected into the migration container by kubelet via
 cert Secret and the cluster-scoped CRD/webhook-configuration rules required
 for CA-bundle injection remain. See
 [`docs/production.md`](docs/production.md#2-choose-an-installation-mode-rbac).
+
+## Automated Security Gates
+
+- **Secret scanning:** Gitleaks `v8.30.1` (installed with pinned SHA-256
+  checksum verification, without the licensed Gitleaks Action) scans the full
+  Git history (`--all`, `fetch-depth: 0`) and the tracked working tree on every
+  pull request and push to `main`, and before a release candidate is built.
+  Reports are uploaded as redacted (`--redact=100`) JSON and SARIF artifacts;
+  any finding fails the job. Run locally with `make scan-secrets` and verify
+  detection with `make test-gitleaks`.
+- **Dependencies, manifests, and images:** `govulncheck` (`make scan-deps`)
+  and Trivy (`vuln,secret,misconfig`, plus image tarball scans) fail on
+  CRITICAL/HIGH findings; time-boxed exceptions live in `.trivyignore`.
+- **Artifact integrity:** published images, SBOMs, SLSA provenance, and
+  `checksums.txt` (covering `install.yaml` and CLI archives) are keyless-signed
+  and verified post-release by `release-verify.yml`. See
+  [`docs/release-verification.md`](docs/release-verification.md).

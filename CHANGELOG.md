@@ -82,6 +82,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `latest` only when the version has no hyphen, and the GitHub Release is
   marked `prerelease` for hyphenated tags, so an RC never becomes the default
   install.
+- **Public-readiness documentation and licensing.** Corrected support-window
+  and asset-version references for the `v2.0.0-rc.1` candidate across
+  `SECURITY.md`, `README.md`, `RELEASE.md`, `ROADMAP.md`, and `docs/`; removed
+  broken links to internal design notes; documented `migrainectl` archive
+  naming and pre-apply `install.yaml` verification; marked historical
+  migration/performance guides; and added the canonical Apache-2.0 `LICENSE`
+  file matching the existing source headers and OCI image labels.
+
+### Security
+
+- **Full-history and current-tree secret scanning.** Integrated pinned,
+  SHA-256-checksum-verified Gitleaks `v8.30.1` (official CLI, no Gitleaks
+  Action license dependency) via `make scan-secrets` and
+  `.github/workflows/gitleaks.yml` (`fetch-depth: 0`, `--redact=100` JSON and
+  SARIF artifacts uploaded on every outcome). Scans fail closed on PRs, pushes
+  to `main`, and release-candidate verification. `make test-gitleaks` (also run
+  by `make test`) proves detection of history-only, working-tree, and staged
+  leaks and verifies reports never contain the raw token. No `.gitleaksignore`
+  or allowlist suppressions are configured.
 - **Release bundle pins the exact single-`@` operator image reference.** The
   `release` job exports the full `ko` stdout reference (`repo@sha256:<index-digest>`)
   as `operator_image_ref` / `OPERATOR_IMAGE_REF`, and `release-bundle` plus

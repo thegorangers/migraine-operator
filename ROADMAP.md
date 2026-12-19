@@ -6,11 +6,15 @@ question they answer, not by release — dates here would be fiction.
 Every entry links to its issue. If an item has no issue, it is an idea, not a
 plan.
 
-## Landed in the v1 production-readiness line
+## Landed in the v2 production-readiness line (CRD `v1`)
+
+Ships as Operator `v2.0.0` (proposed release candidate: `v2.0.0-rc.1`).
 
 - **CRD `v1` is the storage version and conversion hub.** `v1alpha1` and
-  `v1beta1` remain served through the conversion webhook; all spec and status
-  fields (including explicit zero values and `status.attempt`) round-trip.
+  `v1beta1` remain served through the conversion webhook — with validating
+  and defaulting admission enforced on all three served versions — and all
+  spec and status fields (including explicit zero values and `status.attempt`,
+  including `sourceIdentity`) round-trip.
 - **Observed runs are separated from last success.** `status.attempt` records
   the immutable inputs and Job UID of the active or last run; `currentTag`,
   `currentMigrationTag`, and `migrationsHash` advance only on success.
@@ -81,7 +85,8 @@ five minutes the release reports `Phase=Running` with `Ready=False`, reason
 - **A finalizer deletion e2e against a real PostgreSQL migration**
   ([#36](https://github.com/thegorangers/migraine-operator/issues/36)) — envtest
   covers the `DeletionPending` hold and force-delete escape hatch, and the
-  upgrade e2e preserves finalizers and in-flight Jobs across `v1.6.0` → `v1`.
+  upgrade e2e preserves finalizers and in-flight Jobs across Operator
+  `v1.6.0` → `v2.0.0-rc.1` (CRD `v1`).
   Deleting a live release mid-migration against real PostgreSQL belongs in the
   joint CLI/Operator Kind suite.
 - **Two release runs on one tag** ([#37](https://github.com/thegorangers/migraine-operator/issues/37)).

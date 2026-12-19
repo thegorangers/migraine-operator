@@ -12,4 +12,7 @@ label value.
   version subdirectories and `changelog.yml` included.
 - `hash.txt` — a `migrationsHash` as `status` records it.
 
-Refresh them by copying from a live release rather than by editing.
+Refresh them by copying from a live release rather than by editing, after
+confirming the schema is non-sensitive example data (the committed fixture is
+a generic `devices_inbox` table with no credentials or environment-specific
+values, and is covered by the repository's Gitleaks gate).

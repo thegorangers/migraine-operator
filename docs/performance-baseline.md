@@ -1,5 +1,11 @@
 # Performance baseline: large catalogues and long-running migrations
 
+> **Measurement record (historical commits):** the numbers below were captured
+> on Operator commit `1b811f1` and migraine CLI commit `69d0d86`. The final
+> `v2.0.0-rc.1` candidate pins CLI commit `51962d1` (`Makefile`
+> `MIGRAINE_CLI_REF`); re-run the same harness when changing the reconciler or
+> CLI rather than treating these figures as a live benchmark of every commit.
+
 This document records the measured baseline for `JOINT-PERF-25` (Joint Task 5)
 and the variance-based regression budgets enforced by
 `test/e2e/performance_test.go`. Budgets are derived from repeated runs on a

@@ -1,5 +1,11 @@
 # Migrating to migraine-operator v1.3.0 (CRD group rename)
 
+> **Historical scope:** this guide applies only to clusters still running
+> pre-`v1.3.0` objects under `migraine.thegorangers.com`. Clusters already on
+> `migraine.gorangers.dev` `v1.6.0` upgrading to the CRD `v1` storage release
+> (`v2.0.0-rc.1` → `v2.0.0`) must follow [docs/upgrade.md](upgrade.md) instead;
+> deployment names and flags in this v1.3.0-era recipe are historical.
+
 **Breaking change:** v1.3.0 renames the K8s CRD API group from
 `migraine.thegorangers.com` to `migraine.gorangers.dev`. The two groups
 are separate CRDs from the Kubernetes API server's perspective — a

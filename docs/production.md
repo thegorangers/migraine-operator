@@ -20,16 +20,23 @@ The operator embeds its own webhook certificate lifecycle
 
 ## 1. Install CRDs and deploy the controller
 
-Always install through the kustomize overlays (`config/crd` or `config/default`),
-not the raw `config/crd/bases/*.yaml` file alone: the kustomize patch in
-`config/crd/patches/conversion_webhook.yaml` adds the `conversion: Webhook`
-stanza pointing at `/convert`.
+For a published release, prefer the release's `install.yaml` asset: it bundles
+the CRDs, RBAC, webhook configurations, and Deployment with the operator image
+pinned to the exact published multi-arch `@sha256:` index digest. Verify its
+signature and checksums **before** applying it as described in
+[docs/release-verification.md](release-verification.md).
+
+When installing from a source checkout, always use the kustomize overlays
+(`config/crd` or `config/default`), not the raw `config/crd/bases/*.yaml` file
+alone: the kustomize patch in `config/crd/patches/conversion_webhook.yaml` adds
+the `conversion: Webhook` stanza pointing at `/convert`.
 
 ```bash
 # 1. CRDs (v1 storage + conversion webhook, with v1alpha1/v1beta1 spokes)
 kubectl apply -k config/crd
 
 # 2. Controller, RBAC, webhook configurations, and metrics service
+#    (note: make deploy rewrites config/manager/kustomization.yaml)
 make deploy IMG=ghcr.io/thegorangers/migraine-operator:<release-tag>
 
 kubectl -n migraine-operator-system rollout status deploy/migraine-operator-controller-manager
@@ -123,7 +130,10 @@ measurements in [docs/capacity.md](capacity.md) (manager requests `50m` CPU /
 
 Both the validating/mutating webhooks (`failurePolicy: Fail`) and the CRD
 conversion webhook fail closed: an unreachable webhook blocks reads and writes
-of every served version. The HA Kind e2e (`test/e2e/webhook_ha_test.go`)
+of every served version. Defaulting and validation rules cover `v1`,
+`v1alpha1`, and `v1beta1` (bridged through the `v1` hub), so creating a spoke
+object with an invalid field or a forbidden DSN Secret rename is rejected the
+same way as on `v1`. The HA Kind e2e (`test/e2e/webhook_ha_test.go`)
 verifies that each replica serves the rotated certificate directly, answers
 `/convert` and admission calls, and keeps serving while the leader pod is
 deleted.
