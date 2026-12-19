@@ -153,13 +153,13 @@ namespace: migraine-operator-system
 namePrefix: migraine-operator-
 
 resources:
-  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v1.7.0
-  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v1.7.0
-  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v1.7.0
-  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v1.7.0
+  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v2.0.0
+  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v2.0.0
+  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v2.0.0
+  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v2.0.0
 
 components:
-  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v1.7.0
+  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v2.0.0
 ```
 
 Effect: `replicas: 2`, `PodDisruptionBudget` with `minAvailable: 1`, soft

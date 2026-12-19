@@ -108,11 +108,11 @@ The operator owns the `migraine.gorangers.dev` CRD. Released versions:
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `v1` | served (storage + conversion hub from v1.7.0) | All conversion goes through `/convert` on the v1 hub. |
+| `v1` | served (storage + conversion hub from v2.0.0) | All conversion goes through `/convert` on the v1 hub. |
 | `v1beta1` | served (storage in v1.0–v1.6.x) | Kept for backward compatibility; round-trips through the v1 hub. |
 | `v1alpha1` | served (pre-v1.0 storage) | Kept for backward compatibility; round-trips through the v1 hub. |
 
-**Hard rule:** dropping a served version is a major-version bump. Removing `v1alpha1` or `v1beta1` is reserved for `v2.0`. Once the CRD storage version is `v1`, rolling back the controller to `v1.6.0` is unsupported — see [`docs/upgrade.md`](docs/upgrade.md#4-rolling-back-the-operator). The full pairing matrix is in [`docs/compatibility.md`](docs/compatibility.md).
+**Hard rule:** changing the CRD storage version (as `v2.0.0` does from `v1beta1` to `v1`) and dropping a served version are major-version bumps. Removing `v1alpha1` or `v1beta1` is reserved for a future major (`v3.0.0` or later). Once the CRD storage version is `v1`, rolling back the controller to `v1.6.0` is unsupported — see [`docs/upgrade.md`](docs/upgrade.md#4-rolling-back-the-operator). The full pairing matrix is in [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Webhook serving cert (operator-managed from v1.1)
 

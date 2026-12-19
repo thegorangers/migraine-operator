@@ -15,7 +15,9 @@ if [[ "${GITHUB_ACTIONS:-}" == "true" && "${GITHUB_REF_TYPE:-}" == "tag" ]]; the
   fi
 fi
 
-TAG=${RELEASE_DRY_RUN_TAG:-v1.7.0-rc.1}
+# CRD v1 storage-version bump requires a major release under RELEASE.md;
+# the clean-room-accepted candidate will be tagged v2.0.0-rc.1.
+TAG=${RELEASE_DRY_RUN_TAG:-v2.0.0-rc.1}
 if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
   echo "FAIL: invalid release candidate tag '${TAG}'; expected vX.Y.Z or vX.Y.Z-rcN" >&2
   exit 1

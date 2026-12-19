@@ -56,6 +56,12 @@ a floating tag. Verify release images before rollout as described in
 
 Notes for namespaced mode:
 
+- **Image pinning:** the Makefile default `IMG` and `config/manager` both use
+  the floating `ghcr.io/thegorangers/migraine-operator:latest` tag. That is a
+  source-checkout convenience only — never use it to verify a published
+  release. For a published-release check, render the namespaced overlay from
+  the release tag with an explicit digest-pinned published image, e.g.
+  `make deploy-namespaced WATCH_NAMESPACES=app,team-a IMG=ghcr.io/thegorangers/migraine-operator@sha256:<published-index-digest>`.
 - The cert syncer uses an uncached API reader (`mgr.GetAPIReader()`), so the
   operator namespace does not have to be included in `WATCH_NAMESPACES`.
 - CRD and webhook-configuration permissions are cluster-scoped by Kubernetes

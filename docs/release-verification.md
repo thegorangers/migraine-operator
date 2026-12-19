@@ -34,7 +34,7 @@ The same verifier runs in `test.yml` on every pull request, followed by `hack/sm
 
 ## Verifying a published release as a consumer
 
-Replace `<tag>` (for example `v1.7.0-rc.1`) with the release you intend to deploy.
+Replace `<tag>` (for example `v2.0.0-rc.1`) with the release you intend to deploy.
 
 ### 1. Verify checksums and binary archives
 

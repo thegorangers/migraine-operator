@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CRD `migraine.gorangers.dev/v1` storage version and conversion hub.**
+  `api/v1` is now the storage version and conversion hub for `MigraineRelease`;
+  `v1alpha1` and `v1beta1` remain served and round-trip through `/convert`
+  without losing spec or status fields, including explicit zero values
+  (`historyLimit: 0`, `jobTTLSecondsAfterFinished: 0`) and `status.attempt`.
+  Controller, defaulting/validating webhooks, and the scheme now use `api/v1`.
+  Switching the CRD storage version requires a **major** release under the
+  published semver policy in `RELEASE.md`; the candidate will be tagged
+  `v2.0.0-rc.1` (stable `v2.0.0`), with upgrade from `v1.6.0` verified.
+- **Immutable migration attempts and validated source snapshots.** Every run
+  records an immutable `status.attempt` input snapshot and full run
+  fingerprint; source archives/ConfigMaps are validated against the expected
+  content before a Job adopts them, and in-flight Jobs keep their original
+  observed inputs if desired state changes.
+- **Least-privilege namespaced installation.** `make deploy-namespaced
+  WATCH_NAMESPACES=...` and `config/components/namespaced` restrict informer
+  caches/watches to the watched namespaces, render namespace-scoped
+  `Role`/`RoleBinding` working permissions there, and reduce the manager
+  ClusterRole to CRD and webhook-configuration rules only (no Secret reads).
+- **Per-replica HA webhook certificate rotation.** All manager replicas rotate
+  webhook certificates through a transactional, snapshot-served cert syncer
+  (`internal/webhookcert`), avoiding webhook outages during leader failover
+  or rolling updates.
 - **Pre-publication release-candidate verification.** `make release-dry-run`
   and `hack/verify-release-candidate.sh` build both images (`migraine-operator`
   and `migrainectl`) and the `migrainectl` archive from a clean source archive,
@@ -16,50 +39,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verify the candidate in an isolated Kind cluster without pushing anything.
   CI gates releases on this check plus govulncheck and Trivy (`fs` and built
   image scans), and pins the distroless base image by digest.
+- **Post-release signature verification.** `release-verify.yml` runs after
+  every successful Release — including release candidates — and verifies the
+  cosign keyless signature on both the operator and migrainectl images plus
+  the attached SPDX SBOM assets, failing if fewer than two SBOMs are attached.
 - **Compatibility policy and clean-room operations docs.** Added
   `docs/compatibility.md` (CLI ↔ Operator ↔ CRD `v1` ↔ Kubernetes/PostgreSQL
   matrix, semver and support windows, backup boundary) and expanded the
-  install/troubleshooting guides with ConfigMap archive packaging, local Kind
-  image loading, and least-privilege namespaced RBAC verification.
-- **A post-release check that the published images are actually signed.** The
-  migraine repository has had one; this one did not, so nothing verified after
-  the fact that a release's images carried a signature traceable to the
-  workflow that built them. `release-verify.yml` runs after every successful
-  Release — including release candidates, since an rc is what gets deployed to
-  a cluster for the smoke test — and checks the cosign signature on both the
-  operator and migrainectl images, plus the well-formedness of the SBOM assets.
+  install/upgrade/troubleshooting guides with ConfigMap archive packaging,
+  local Kind image loading, and least-privilege namespaced RBAC verification.
 
-  It fails when fewer than two SBOMs are attached rather than looping over an
-  empty glob, which is how a verification job quietly stops verifying.
+### Changed
+
+- **Migration Pod and RBAC hardening.** Migration Jobs run with
+  `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`,
+  all Linux capabilities dropped, `seccompProfile: RuntimeDefault`, and
+  `automountServiceAccountToken: false`; EmptyDir root `chmod` is skipped.
+  Failed release conditions and test output redact sensitive values.
+- **Scale and performance verification.** Added real-PostgreSQL Kind e2e for
+  100/500/1000-revision catalogues, long-running migrations (`RunningLong`),
+  fail-closed latency budgets, and upgrade/fault-injection recovery coverage.
 
 ### Fixed
 
+- **Reconcile state machine and legacy upgrade recovery.** Failed or early
+  config/tag errors keep accurate phases and preserve the last successful
+  fields; a verified terminal legacy (`v1.6.0`) Job is deleted before retrying
+  desired state, replaced Job UIDs fail closed, and recovery from early config
+  errors works after a prior success.
 - **Tag names no longer reach a shell uninterpolated in the release-verify
-  workflows.** A git ref may legally contain `;`, `$`, quotes and backticks, so
-  a tag is attacker-controlled input to anyone able to push one, and `${{ }}`
-  inside `run:` is substituted before the shell parses the line. The tag now
-  travels through `env:` and is rejected unless it matches a plain semver
-  shape. The same pattern was present in the migraine repository, which is
-  where this workflow was copied from, and is fixed there too.
-
-
-### Fixed
-
+  workflow.** Git ref names are passed through `env:` and validated against a
+  strict semver shape before use in shell commands.
 - **Local Kind smoke run for unpublished candidates.** The candidate smoke
-  script now runs the tarball-loaded immutable tag (a Docker-archive import
+  script runs the tarball-loaded immutable tag (a Docker-archive import
   re-serializes the manifest digest, and a private registry rejects anonymous
   pulls by digest) while still asserting that the rendered bundle pins the
   exact verified `@sha256:` candidate digest.
-- **A release candidate no longer moves `:latest`.** `RELEASE.md` recommends
-  cutting an `rcN` tag and smoke-testing that image in a cluster before the
-  real release — but the pipeline tagged every build `${VERSION},latest`, so
-  the rc would have become what `:latest` resolves to for everyone. The rc flow
-  the document recommends could not be used safely.
-
-  Both image builds now add `latest` only when the version has no hyphen, and
-  the GitHub Release is marked `prerelease` for those tags, so an rc does not
-  present itself as the version to install.
-
+- **A release candidate no longer moves `:latest`.** Both image builds add
+  `latest` only when the version has no hyphen, and the GitHub Release is
+  marked `prerelease` for hyphenated tags, so an RC never becomes the default
+  install.
 
 ## [v1.6.0] - 2026-09-04
 
