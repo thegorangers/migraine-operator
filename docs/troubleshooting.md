@@ -21,8 +21,29 @@ remediations:
 
 A missing or invalid `source.configMapRef` (or a tar archive rejected by
 validation) is different from `ConfigMapNotFound`: the reconciler returns an
-error before updating status, so the phase stays unchanged (a queued release
-remains `Pending`/`MigrationQueued`) and the cause appears in the operator logs.
+error before updating `phase` or `Ready`, so a new release keeps an **empty
+`phase`**, an existing one keeps its previous phase (a queued release remains
+`Pending`/`MigrationQueued`), and the failure is recorded in
+`status.archiveError` and the operator logs.
+
+### `archiveError: read catalogue archive tar: unexpected EOF`
+
+This means `migrations.tar.b64` is a **gzip-compressed** tarball (for example
+`tar -czf ...`) or was truncated during base64 encoding. The archive validator
+accepts **uncompressed** tar streams with `changelog.yml` at the archive root:
+
+```bash
+tar -cf - -C migrations . | base64 -w0   # macOS: omit -w0
+kubectl -n <namespace> patch configmap <migrations-configmap> \
+  --type=merge -p '{"data":{"migrations.tar.b64":"<output>"}}'
+```
+
+Patching the ConfigMap enqueues a reconcile automatically. If a release stays
+empty after fixing the archive, confirm the webhook CA bundle is populated
+(see below) and check `kubectl -n <namespace> describe migrainerelease <name>`.
+Before retrying any failed or rolled-back migration on a production database,
+confirm you have a restorable PostgreSQL backup; see
+[compatibility.md](compatibility.md#backup-and-disaster-recovery-boundary).
 
 ## A migration that will not finish
 
@@ -170,8 +191,8 @@ a Failed-state Job, check:
 1. **MigraineRelease's `Status.Phase` is actually `Failed`.** If it's
    `Running`, the existing `reconcileRunningJob` recovery path (pre-
    v0.10.0) already handles missing Jobs.
-2. **The operator pod is on v0.10.0+.** `kubectl -n migraine-system get
-   pod -l app=migraine-operator -o jsonpath='{.items[0].spec.containers[0].image}'`
+2. **The operator pod is on v0.10.0+.** `kubectl -n migraine-operator-system get
+   pod -l app.kubernetes.io/name=migraine-operator -o jsonpath='{.items[0].spec.containers[0].image}'`
    — expect tag `0.10.0` or higher.
 3. **Reconcile interval has elapsed.** The recovery triggers on the next
    reconcile, not instantly. Default interval is 10s; force a reconcile

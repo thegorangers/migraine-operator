@@ -27,14 +27,22 @@ When rollback is performed by **re-running** an older CI pipeline (same commit/t
 - [Production guarantees and failure semantics](docs/guarantees.md) — the release state machine, last-success fields vs `status.attempt`, mid-run desired changes, Job adoption rules, strict CLI integrity and `migraine repair` recovery, and deletion/force-delete safety.
 - [Production installation and operations](docs/production.md) — cluster-wide vs least-privilege namespaced RBAC, restricted Pod Security, HA certificate rotation without restarts, and metrics/alerts.
 - [Upgrade guide](docs/upgrade.md) — upgrading from `v1.6.0` with active and failed releases, and migrating manifests to CRD `v1`.
+- [Compatibility and versioning policy](docs/compatibility.md) — supported CLI ↔ Operator ↔ CRD ↔ Kubernetes/PostgreSQL combinations and support windows.
+- [Troubleshooting runbook](docs/troubleshooting.md) — Ready-condition reasons, archive validation errors, stuck/failed Jobs, and recovery steps.
+
+> **Backup warning:** always verify a restorable PostgreSQL backup (or PITR
+> base backup) before running production forward or rollback migrations.
+> Migraine serializes applies and blocks unsafe retries, but it does not
+> replace database backups.
 
 ## Quick start
 
 ### Prerequisites
 
 - Kubernetes 1.27+
+- `kubectl` and `make` (plus `kind` for a local test cluster)
 
-That's it. From v1.1 the operator manages its own webhook serving cert + CA bundle injection internally (via embedded `open-policy-agent/cert-controller`). No `cert-manager` dependency.
+From v1.1 the operator manages its own webhook serving cert + CA bundle injection internally (via embedded `open-policy-agent/cert-controller`). No `cert-manager` dependency.
 
 ### Install CRDs
 
@@ -42,7 +50,41 @@ That's it. From v1.1 the operator manages its own webhook serving cert + CA bund
 
 ### Deploy operator
 
-    make deploy IMG=ghcr.io/thegorangers/migraine-operator:latest
+For a published release, apply the signed, digest-pinned bundle from the
+GitHub Release (verify the image signature as described in
+[RELEASE.md](RELEASE.md)):
+
+    kubectl apply -f https://github.com/thegorangers/migraine-operator/releases/download/<release-tag>/install.yaml
+
+To build and deploy a checkout into a local Kind cluster (note that
+`make deploy IMG=...` mutates `config/manager/kustomization.yaml` and pulls
+whatever the registry serves for that tag unless the image is loaded into
+Kind first):
+
+```bash
+IMG=example.com/migraine-operator:dev
+make docker-build IMG=$IMG
+kind load docker-image $IMG
+make deploy IMG=$IMG
+kubectl -n migraine-operator-system rollout status deploy/migraine-operator-controller-manager
+```
+
+### Package migrations for a ConfigMap source
+
+`spec.source.configMapRef` reads a key named `migrations.tar.b64`: an
+**uncompressed** base64-encoded tar with `changelog.yml` at the archive root
+(gzip-compressed `tar -czf` archives are rejected by validation):
+
+```bash
+tar -cf - -C migrations . | base64 -w0   # macOS: tar -cf - -C migrations . | base64
+kubectl -n <namespace> create configmap my-service-migrations \
+  --from-literal=migrations.tar.b64="<output>"
+```
+
+A ConfigMap is capped at 1 MiB; for large catalogues use `spec.source.image`
++ `spec.source.path` instead. Pin `spec.migraineImage` to a released CLI tag
+(see [docs/compatibility.md](docs/compatibility.md)) rather than the default
+floating `:alpine` tag.
 
 ## CRD versions
 
@@ -111,13 +153,13 @@ namespace: migraine-operator-system
 namePrefix: migraine-operator-
 
 resources:
-  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v1.4.0
-  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v1.4.0
-  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v1.4.0
-  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v1.4.0
+  - https://github.com/thegorangers/migraine-operator/config/crd?ref=v1.7.0
+  - https://github.com/thegorangers/migraine-operator/config/rbac?ref=v1.7.0
+  - https://github.com/thegorangers/migraine-operator/config/manager?ref=v1.7.0
+  - https://github.com/thegorangers/migraine-operator/config/webhook?ref=v1.7.0
 
 components:
-  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v1.4.0
+  - https://github.com/thegorangers/migraine-operator/config/components/high-availability?ref=v1.7.0
 ```
 
 Effect: `replicas: 2`, `PodDisruptionBudget` with `minAvailable: 1`, soft
@@ -264,7 +306,7 @@ Common causes: SQL errors in migration files, database connection issues, permis
 
 ### Prerequisites
 
-- Go 1.24+
+- Go 1.26+ (see `go.mod`)
 - kubebuilder v4.13+
 - Access to a K8s cluster
 

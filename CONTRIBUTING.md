@@ -19,15 +19,17 @@ make manifests     # regenerate CRDs / RBAC / webhook manifests
 make generate      # regenerate deepcopy
 make test          # unit + envtest (controller integration)
 make test-e2e      # e2e via kind (test/e2e/, ginkgo)
-make lint          # golangci-lint v2.8.0
+make lint          # golangci-lint v2.12.2
 make lint-fix      # autofix where possible
+make verify-docs   # docs examples, links, make targets, and condition reasons
+make release-dry-run  # local non-publishing candidate build + verification
 ```
 
 Run `make manifests generate` after touching any `*_types.go` or kubebuilder marker. CI will fail otherwise.
 
 ## Code style
 
-- `gofmt` + `golangci-lint v2.8.0` (config in `.golangci.yml`). `make lint` must be clean.
+- `gofmt` + `golangci-lint v2.12.2` (config in `.golangci.yml`). `make lint` must be clean.
 - Standard Go naming. Exported identifiers get doc comments.
 - Keep controllers thin; push logic into helpers that are unit-testable with `client/fake`.
 
@@ -44,7 +46,7 @@ A new feature should land with at least unit coverage; controller-level changes 
 ## PR process
 
 1. Open an issue first (or link an existing one). For anything that changes the CRD API, RBAC, or operator behavior in a user-visible way, file an issue with the `rfc:` prefix and a short design sketch before coding.
-2. Branch off `master`. Keep PRs small.
+2. Branch off `main`. Keep PRs small.
 3. Update `CHANGELOG.md` under `## [Unreleased]` (Keep-a-Changelog format) — `Added` / `Changed` / `Fixed` / `Security` / `Removed` as appropriate. Releases (`make release`) only flip `[Unreleased]` to a dated version.
 4. Run `make manifests generate lint test` locally before pushing.
 5. Fill in the PR template. Flag breaking changes explicitly (CRD schema, RBAC, manifest layout).

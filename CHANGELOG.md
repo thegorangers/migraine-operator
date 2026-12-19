@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pre-publication release-candidate verification.** `make release-dry-run`
+  and `hack/verify-release-candidate.sh` build both images (`migraine-operator`
+  and `migrainectl`) and the `migrainectl` archive from a clean source archive,
+  generate SPDX SBOMs and SLSA provenance, sign checksums/SBOMs/provenance, and
+  verify the candidate in an isolated Kind cluster without pushing anything.
+  CI gates releases on this check plus govulncheck and Trivy (`fs` and built
+  image scans), and pins the distroless base image by digest.
+- **Compatibility policy and clean-room operations docs.** Added
+  `docs/compatibility.md` (CLI ↔ Operator ↔ CRD `v1` ↔ Kubernetes/PostgreSQL
+  matrix, semver and support windows, backup boundary) and expanded the
+  install/troubleshooting guides with ConfigMap archive packaging, local Kind
+  image loading, and least-privilege namespaced RBAC verification.
 - **A post-release check that the published images are actually signed.** The
   migraine repository has had one; this one did not, so nothing verified after
   the fact that a release's images carried a signature traceable to the
@@ -33,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Local Kind smoke run for unpublished candidates.** The candidate smoke
+  script now runs the tarball-loaded immutable tag (a Docker-archive import
+  re-serializes the manifest digest, and a private registry rejects anonymous
+  pulls by digest) while still asserting that the rendered bundle pins the
+  exact verified `@sha256:` candidate digest.
 - **A release candidate no longer moves `:latest`.** `RELEASE.md` recommends
   cutting an `rcN` tag and smoke-testing that image in a cluster before the
   real release — but the pipeline tagged every build `${VERSION},latest`, so

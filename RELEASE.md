@@ -108,10 +108,11 @@ The operator owns the `migraine.gorangers.dev` CRD. Released versions:
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `v1alpha1` | served | Pre-v1.0 storage version. v1.0+ keeps it served for backward compatibility. |
-| `v1beta1` | served (storage from v1.0) | Hub version. All conversion goes through it. |
+| `v1` | served (storage + conversion hub from v1.7.0) | All conversion goes through `/convert` on the v1 hub. |
+| `v1beta1` | served (storage in v1.0–v1.6.x) | Kept for backward compatibility; round-trips through the v1 hub. |
+| `v1alpha1` | served (pre-v1.0 storage) | Kept for backward compatibility; round-trips through the v1 hub. |
 
-**Hard rule:** dropping a served version is a major-version bump. Removing `v1alpha1` is reserved for `v2.0`.
+**Hard rule:** dropping a served version is a major-version bump. Removing `v1alpha1` or `v1beta1` is reserved for `v2.0`. Once the CRD storage version is `v1`, rolling back the controller to `v1.6.0` is unsupported — see [`docs/upgrade.md`](docs/upgrade.md#4-rolling-back-the-operator). The full pairing matrix is in [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Webhook serving cert (operator-managed from v1.1)
 
@@ -139,11 +140,24 @@ If any of these fail — block the release.
 
 ## Release-candidate flow (for v1.0+)
 
-For major releases, cut an `rcN` tag first:
+For major or production-boundary releases, cut a `-rc.N` tag first:
 
 ```bash
-git tag -a v1.0.0-rc1 -m "v1.0.0-rc1"
-git push origin v1.0.0-rc1
+git tag -a vX.Y.Z-rc.1 -m "vX.Y.Z-rc.1"
+git push origin vX.Y.Z-rc.1
 ```
 
-Run the smoke test against the rc image in a development cluster. If clean — tag `v1.0.0`. If not — patch, cut `rc2`, repeat.
+Before tagging, run the local gates on a clean checkout:
+
+```bash
+make test-release-verification   # positive + negative candidate fixtures
+make release-dry-run             # builds, signs (ephemeral key), and verifies locally; pushes nothing
+```
+
+On CI, the `verify-candidate` job enforces that the pushed tag matches the
+exact commit, runs the dry-run, govulncheck, and Trivy, and applies the
+digest-pinned bundle in an isolated Kind cluster
+(`hack/smoke-kind-candidate.sh`). Run the smoke test against the rc image in
+a development cluster with a verified PostgreSQL backup. If clean — tag
+`vX.Y.Z`. If not — patch, cut `vX.Y.Z-rc.2`, repeat. Release candidates never
+move `:latest` and never downgrade the CRD storage version.

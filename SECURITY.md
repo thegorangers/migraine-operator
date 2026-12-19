@@ -2,15 +2,18 @@
 
 ## Supported Versions
 
-Only the following versions of `migraine-operator` receive security fixes:
+`migraine-operator` follows the support window in
+[`docs/compatibility.md`](docs/compatibility.md):
 
-| Version       | Supported          |
-| ------------- | ------------------ |
-| v1.0.x        | :white_check_mark: |
-| v0.11.x (EA)  | :white_check_mark: |
-| < 0.11        | :x:                |
+| Version | Supported | Window |
+| --- | --- | --- |
+| Latest minor (`v1.7.x`, including its release candidates until superseded) | :white_check_mark: | Full support |
+| Immediately preceding minor (`v1.6.x`) | :white_check_mark: (critical/high only) | 30 days after the next minor ships |
+| Older releases (`< v1.6.0`, early access) | :x: | Please upgrade |
 
-Older releases will not be patched. Please upgrade.
+Served CRD versions (`v1`, `v1beta1`, `v1alpha1`) remain supported for the
+entire Operator `v1` line; removing a served version requires a future major
+release.
 
 ## Reporting a Vulnerability
 
@@ -39,7 +42,8 @@ When reporting, please include:
 In scope for this repository:
 
 - The controller reconcile logic (`MigraineRelease` controller).
-- CRD validation and (once introduced) admission webhooks.
+- CRD validation/defaulting admission webhooks and the `/convert` conversion
+  webhook (both fail closed with `failurePolicy: Fail`).
 - `Job` spec construction — image, args, env, volume mounts, security context,
   service account references.
 - The RBAC manifests shipped under `config/rbac/` and any chart/install
@@ -71,10 +75,14 @@ Reviewers and operators should be aware that `migraine-operator` runs with
 - `configmaps` — read access, to load the migrations tar referenced by the
   release.
 
-This is a meaningful privilege footprint: a compromise of the operator's
-service account is approximately equivalent to read access to all secrets in
-the namespaces it watches, plus the ability to create arbitrary `Job`s in
-those namespaces. Operators deploying this in multi-tenant clusters should
-scope the install to a dedicated namespace set and consider running the
-controller with a `Role`/`RoleBinding` pair instead of the default
-cluster-scoped binding where feasible.
+The default cluster-wide install (`config/default`) binds a `ClusterRole`.
+Multi-tenant clusters should use the **namespaced (least-privilege)** install
+(`make deploy-namespaced WATCH_NAMESPACES=app,team-a` or the
+`config/components/namespaced` component): it narrows working resources and
+the informer cache to the watched namespaces and grants the controller **no**
+Secret read verbs at all — the controller never reads your database DSN
+Secret, which is injected into the migration container by kubelet via
+`secretKeyRef`. Only the operator-namespace `Role` for the webhook serving
+cert Secret and the cluster-scoped CRD/webhook-configuration rules required
+for CA-bundle injection remain. See
+[`docs/production.md`](docs/production.md#2-choose-an-installation-mode-rbac).
