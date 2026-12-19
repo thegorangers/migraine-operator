@@ -53,16 +53,28 @@ record per case (`configmap-100`, `image-100`, `image-500`, `image-1000`):
 - **Job duration (`jobSec`):** `job.status.completionTime - job.status.startTime`.
 - **Image build + Kind load (`imageBuildLoadMs`):** local `docker build` and
   `kind load docker-image` for the OCI catalogue image.
-- **Operator Pod RSS (`managerRssMiB`):** `process_resident_memory_bytes` from
-  the controller-runtime `/metrics` endpoint (enabled via a test-only patch of
-  the Kind Deployment; production manifests keep metrics disabled).
-- **PostgreSQL Pod memory (`postgresRssMiB`):** cgroup v2 `memory.current`
-  (fallback to cgroup v1 `memory.usage_in_bytes`).
-- **Reconciles and API requests:** deltas of `controller_runtime_reconcile_total`
-  (`controller="migrainerelease"`) and `rest_client_requests_total` scraped
-  before and after the apply. The latter covers all manager REST clients in
-  the window, including background leader-election Lease renewals, so it is a
-  conservative upper bound on migration-driven API traffic.
+- **Post-apply Operator RSS (`managerRssMiB`):** `process_resident_memory_bytes`
+  from the controller-runtime `/metrics` endpoint, read once after the release
+  reaches `Applied` (enabled via a test-only patch of the Kind Deployment;
+  production manifests keep metrics disabled). This is a post-apply RSS sample,
+  **not** peak memory.
+- **Post-apply PostgreSQL memory (`postgresRssMiB`):** cgroup v2
+  `memory.current` (fallback to cgroup v1 `memory.usage_in_bytes`) read after
+  `Applied`; likewise a post-apply RSS sample rather than a peak.
+- **Reconciles, reconcile latency and API requests:** deltas of
+  `controller_runtime_reconcile_total`, `controller_runtime_reconcile_time_seconds_sum`
+  and `controller_runtime_reconcile_time_seconds_count` — all strictly filtered
+  to `controller="migrainerelease"` (controller-runtime v0.23.3) — scraped
+  before and after the apply. Mean reconcile latency is
+  `1000 * Δsum / Δcount` in milliseconds. `rest_client_requests_total` carries
+  no controller label, so it is a manager-wide upper bound that also includes
+  background leader-election Lease renewals.
+- **Fail-closed enforcement:** the budget gate runs in enforcement mode by
+  default. Only an explicit `E2E_PERF_BUDGET_FILE=off` selects measurement-only
+  mode; a missing or unreadable file, malformed JSON, a missing case, or a
+  missing/nonpositive/non-finite duration or latency budget aborts the run.
+  `TestPerfUnitBudgetFailClosed` covers deleted files, wrong paths, missing
+  cases and invalid values.
 
 ### CLI integration benchmarks
 
@@ -75,6 +87,14 @@ go test -tags=integration -run TestApplyAdvisoryLockWaitCompletesWithoutKill ./i
 go test -tags=integration -run '^$' -bench BenchmarkApplyLargeCatalogue -benchtime=3x ./internal/usecases/apply
 ```
 
+`TestApplyLargeCataloguePreservesOrderAndCompleteness` resets the `public`
+schema (`DROP SCHEMA public CASCADE; CREATE SCHEMA public`) before every
+size so 100, 500 and 1000 are isolated **cold** applies rather than mixing a
+cold 100 with incremental 500/1000 runs. Cold testcontainers runs on the pinned
+host measured 160.8 ms (100), 2475.4 ms (500) and 9161.6 ms (1000); the
+schema-reset `BenchmarkApplyLargeCatalogue` (~195 ms / ~3.4 s / ~8.3 s per
+iteration) is consistent with those cold numbers.
+
 `TestApplyAdvisoryLockWaitCompletesWithoutKill` holds the session advisory lock
 `7392040847`, confirms a second `apply` is queued on the ungranted lock row in
 `pg_locks`, releases the lock after 3 seconds, and verifies the waiter resumes
@@ -84,63 +104,102 @@ leaves `pg_locks.key` NULL.)
 
 ## Budget derivation and sensitivity
 
-For each case and duration metric over the three baseline runs $x_1, x_2, x_3$:
+For each case and metric (end-to-end seconds, Job seconds, mean reconcile
+latency ms) over the three baseline runs $x_1, x_2, x_3$:
 
 - median $M = \mathrm{median}(x)$, $\mathrm{MAD} = \mathrm{median}(|x_i - M|)$,
   robust spread $\hat{\sigma} = 1.4826 \cdot \mathrm{MAD}$;
-- budget $B = \lceil_{5\mathrm{s}}\bigl(\max(\max(x),\; 1.5 M) + 5\hat{\sigma}\bigr)$.
+- duration budget $B = \lceil_{5\mathrm{s}}\bigl(\max(\max(x),\; 1.5 M) + 5\hat{\sigma}\bigr)$;
+- mean reconcile latency budget uses the same formula rounded up to the next
+  **5 ms** (`meanReconcileLatencyMs`).
 
 $\max(\max(x), 1.5 M)$ keeps the budget above both the slowest observed run and
 a 50% headroom over the median — a pure 25% floor proved too tight (5 s) when
 integer-second Job timestamps had zero MAD; $5\hat{\sigma}$ adds five robust
-standard deviations of observed noise, and rounding up to 5 seconds avoids false
-millisecond precision. Budgets are stored in
+standard deviations of observed noise. Budgets are stored in
 `test/e2e/testdata/performance-budgets.json` and enforced by `assertPerfBudget`.
-`E2E_PERF_BUDGET_FILE=off` runs measurement-only mode;
-`E2E_PERF_BUDGET_OVERRIDE=<case>:<seconds>` injects an artificially small budget
-for negative sensitivity verification.
+`E2E_PERF_BUDGET_OVERRIDE=<case>:<seconds>` injects an artificially small
+end-to-end budget for negative sensitivity verification.
 
-### Baseline results (runs `r3`, `r4`, `r5`)
+### Baseline results (Fix Round 1 runs `r1`, `r2`, `r3`)
 
 All three runs passed every functional assertion: exact `1..N` row order, all
 `N` active `migraine_revisions` in changelog order with advancing `created_at`
 and matching `h2:` checksums, and `N` `Migration applied successfully` log lines.
 
-| Case | End-to-end runs (s) | End-to-end median / spread / MAD | End-to-end budget | Job runs (s) | Job median / spread / MAD | Job budget |
+| Case | End-to-end runs (s) | End-to-end median / spread / MAD | E2E budget | Job runs (s) | Job median / spread / MAD | Job budget |
 |---|---|---|---|---|---|---|
-| `configmap-100` | 10.41, 10.46, 10.39 | 10.41 s / [10.39, 10.46] / 0.01 s | 20 s | 10, 5, 4 | 5 s / [4, 10] / 1 s | 20 s |
-| `image-100` | 4.28, 4.23, 4.25 | 4.25 s / [4.23, 4.28] / 0.03 s | 10 s | 4, 4, 4 | 4 s / [4, 4] / 0 s | 10 s |
-| `image-500` | 8.41, 8.36, 8.34 | 8.36 s / [8.34, 8.41] / 0.02 s | 15 s | 7, 7, 6 | 7 s / [6, 7] / 0 s | 15 s |
-| `image-1000` | 14.53, 14.50, 14.53 | 14.53 s / [14.50, 14.53] / 0.00 s | 25 s | 13, 13, 13 | 13 s / [13, 13] / 0 s | 20 s |
+| `configmap-100` | 10.32, 10.46, 12.55 | 10.46 s / [10.32, 12.55] / 0.14 s | 20 s | 9, 5, 5 | 5 s / [5, 9] / 0 s | 10 s |
+| `image-100` | 4.26, 4.25, 4.23 | 4.25 s / [4.23, 4.26] / 0.01 s | 10 s | 4, 4, 4 | 4 s / [4, 4] / 0 s | 10 s |
+| `image-500` | 8.39, 8.35, 8.33 | 8.35 s / [8.33, 8.39] / 0.02 s | 15 s | 7, 7, 7 | 7 s / [7, 7] / 0 s | 15 s |
+| `image-1000` | 12.47, 14.54, 14.49 | 14.49 s / [12.47, 14.54] / 0.05 s | 25 s | 12, 12, 13 | 12 s / [12, 13] / 0 s | 20 s |
 
-Secondary metrics (median across the three runs, range in parentheses):
+Mean `MigraineRelease` reconcile latency (`1000 * Δreconcile_time_seconds_sum / Δcount`,
+filtered strictly to `controller="migrainerelease"`):
 
-| Case | Archive build (ms) | Image build + Kind load (ms) | Manager RSS (MiB) | PostgreSQL RSS (MiB) | Reconciles | API requests |
+| Case | Mean reconcile latency runs (ms) | Median / spread / MAD | Latency budget |
+|---|---|---|---|
+| `configmap-100` | 56.43, 66.07, 62.43 | 62.43 ms / [56.43, 66.07] / 3.64 ms | 125 ms |
+| `image-100` | 11.06, 11.73, 10.61 | 11.06 ms / [10.61, 11.73] / 0.45 ms | 20 ms |
+| `image-500` | 11.08, 10.94, 9.53 | 10.94 ms / [9.53, 11.08] / 0.15 ms | 20 ms |
+| `image-1000` | 12.03, 12.24, 11.79 | 12.03 ms / [11.79, 12.24] / 0.21 ms | 20 ms |
+
+The higher `configmap-100` reconcile mean reflects the operator reading and
+hashing the ~289 KiB base64 ConfigMap archive on reconcile; OCI-image sources
+keep reconcile latency near 10–12 ms.
+
+Secondary metrics (median across the three runs, range in parentheses). RSS
+columns are **post-apply** readings taken after `Applied`, not peak memory:
+
+| Case | Archive build (ms) | Image build + Kind load (ms) | Post-apply manager RSS (MiB) | Post-apply PostgreSQL RSS (MiB) | Reconciles | API requests |
 |---|---|---|---|---|---|---|
-| `configmap-100` | 1.95 (1.24–2.15) | — | 44.81 (43.14–45.10) | 70.36 (68.37–70.41) | 6 | 37 (25–40) |
-| `image-100` | 1.82 (1.27–1.96) | 569.65 (569.41–1602.85) | 45.26 (43.48–45.29) | 68.66 (68.56–70.38) | 6 | 13 |
-| `image-500` | 10.23 (6.74–11.81) | 674.39 (648.62–1672.36) | 43.92 (43.51–46.04) | 70.16 (68.27–70.21) | 8 | 17 (16–18) |
-| `image-1000` | 20.47 (9.65–21.79) | 875.20 (820.36–1876.81) | 44.70 (44.45–45.09) | 70.99 (67.30–71.20) | 8 | 23 (22–23) |
+| `configmap-100` | 1.96 (1.62–2.19) | — | 43.72 (42.14–45.06) | 70.49 (64.97–70.99) | 6 | 39 (24–40) |
+| `image-100` | 2.49 (2.23–2.65) | 576.07 (552.75–1587.38) | 45.05 (42.58–46.06) | 70.57 (69.55–70.89) | 6 | 12 |
+| `image-500` | 11.15 (6.30–13.02) | 680.50 (638.65–1843.43) | 43.10 (42.41–44.10) | 70.81 (70.59–71.25) | 8 | 17 |
+| `image-1000` | 23.55 (21.97–24.39) | 827.96 (797.80–2217.74) | 43.10 (42.84–44.10) | 71.16 (70.15–71.39) | 8 | 22 |
 
-### Negative budget sensitivity
+### Negative budget sensitivity and fail-closed checks
 
-With `E2E_PERF_BUDGET_OVERRIDE='image-100:0.05'` the focused run applied the
-catalogue and passed every PostgreSQL/DSN assertion, then failed with exit 2:
-`image-100 end-to-end apply 8.38s exceeded budget 0.05s`. This confirms the
-budget gate fails on a real overrun rather than masking regressions.
+- `TestPerfUnitBudgetFailClosed` verifies that deleted files, wrong paths,
+  malformed JSON, missing required cases, and zero/negative/NaN budgets are
+  rejected, while only explicit `E2E_PERF_BUDGET_FILE=off` opts out.
+- Focused Kind runs against the committed budget gate (exit 2 in all three):
+  - nonexistent `E2E_PERF_BUDGET_FILE` path → failed at load with
+    `performance budget gate is fail-closed` before any migration ran;
+  - budget file missing `image-500` → failed validation with
+    `missing performance budget for required case image-500`;
+  - `image-100.meanReconcileLatencyMs = 0.001` → applied cleanly, then failed
+    the latency gate: `image-100 mean reconcile latency 34.81ms exceeded budget
+    0.00ms`.
+- `E2E_PERF_BUDGET_OVERRIDE='image-100:0.05'` → applied cleanly, then failed
+  the duration gate: `image-100 end-to-end apply 8.38s exceeded budget 0.05s`.
 
-### Approved-budget confirmation runs (runs `c1`, `c2`, `c3`)
+### Approved-budget confirmation runs (Fix Round 1 runs `c1`, `c2`, `c3`)
 
 Three consecutive runs of
 `E2E_FOCUS='TestLargeCataloguePreservesOrderAndCompleteness|TestLongMigrationKeepsRunningStatusObservable'`
-with the committed budget file all passed every functional and budget
-assertion:
+with the committed budget file all passed every functional, latency and
+duration budget assertion:
 
-| Run | Scale + short long-migration wall time | Result |
-|---|---|---|
-| `c1` | 281.84 s (`TestLongMigrationKeepsRunningStatusObservable` 82.69 s) | PASS |
-| `c2` | 281.63 s (`TestLongMigrationKeepsRunningStatusObservable` 82.49 s) | PASS |
-| `c3` | 285.66 s (`TestLongMigrationKeepsRunningStatusObservable` 85.41 s) | PASS |
+| Run | Scale + short long-migration wall time | Mean reconcile latency range (ConfigMap-100 / OCI cases) | Result |
+|---|---|---|---|
+| `c1` | 281.39 s (`TestLongMigrationKeepsRunningStatusObservable` 82.30 s) | 64.39 ms / 11.57–12.30 ms | PASS |
+| `c2` | 286.13 s (`TestLongMigrationKeepsRunningStatusObservable` 83.20 s) | 55.63 ms / 10.14–15.24 ms | PASS |
+| `c3` | 279.27 s (`TestLongMigrationKeepsRunningStatusObservable` 82.55 s) | 64.49 ms / 11.50–12.69 ms | PASS |
+
+### Full normal e2e suite (40-minute timeout check)
+
+A full unfocused `make test-e2e` (all Ginkgo specs plus every standalone Go
+e2e and unit test, with the default short long-migration probe) completed in
+**1966.6 s (~32.8 minutes)**, comfortably inside the 40-minute `go test`
+timeout. All four scale cases passed their duration and reconcile-latency
+budgets inside that run (`configmap-100` 8.37 s / 62.0 ms; `image-100` 4.27 s /
+14.37 ms; `image-500` 8.36 s / 10.36 ms; `image-1000` 14.54 s / 8.78 ms). The
+only failure in that invocation was `TestUpgradePreviousCLITrackingSchema`'s
+guard requiring `MIGRAINE_CLI_ROOT` to be set. A follow-up full run with
+`MIGRAINE_CLI_ROOT` set was interrupted by host disk exhaustion
+(`link: mapping output file failed: no space left on device` with <1 GB free
+before cleanup); no unrelated Docker volumes, images or caches were pruned.
 
 ### Real 31-minute `MigrationRunningLong` evidence (opt-in run `r4c`)
 

@@ -23,9 +23,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -69,12 +69,13 @@ type perfScaleCase struct {
 	image bool
 }
 
-// perfBudget bounds the wall-clock durations of one scale case. Values come
-// from repeated baseline runs (see docs/performance-baseline.md), never from
-// guessed constants.
+// perfBudget bounds the wall-clock durations and mean MigraineRelease
+// reconcile latency of one scale case. Values come from repeated baseline
+// runs (see docs/performance-baseline.md), never from guessed constants.
 type perfBudget struct {
-	EndToEndSeconds float64 `json:"endToEndSeconds"`
-	JobSeconds      float64 `json:"jobSeconds"`
+	EndToEndSeconds        float64 `json:"endToEndSeconds"`
+	JobSeconds             float64 `json:"jobSeconds"`
+	MeanReconcileLatencyMs float64 `json:"meanReconcileLatencyMs"`
 }
 
 type perfBudgetFile struct {
@@ -82,6 +83,13 @@ type perfBudgetFile struct {
 	Environment string                `json:"environment"`
 	Formula     string                `json:"formula"`
 	Budgets     map[string]perfBudget `json:"budgets"`
+}
+
+var perfScaleCases = []perfScaleCase{
+	{id: "configmap-100", count: 100, image: false},
+	{id: "image-100", count: 100, image: true},
+	{id: "image-500", count: 500, image: true},
+	{id: "image-1000", count: 1000, image: true},
 }
 
 // perfScaleMeasurement is emitted as a JSON line per completed case so the
@@ -97,18 +105,26 @@ type perfScaleMeasurement struct {
 	EndToEndSec      float64 `json:"endToEndSec"`
 	JobSec           float64 `json:"jobSec"`
 	CLIAppliedLogs   int     `json:"cliAppliedLogs"`
-	ManagerRSSMiB    float64 `json:"managerRssMiB"`
-	PostgresRSSMiB   float64 `json:"postgresRssMiB"`
-	Reconciles       float64 `json:"reconciles"`
-	APITotal         float64 `json:"apiRequests"`
+	// ManagerRSSMiB and PostgresRSSMiB are post-apply RSS readings sampled
+	// after the release reaches Applied, not peak memory.
+	ManagerRSSMiB          float64 `json:"managerRssMiB"`
+	PostgresRSSMiB         float64 `json:"postgresRssMiB"`
+	Reconciles             float64 `json:"reconciles"`
+	APITotal               float64 `json:"apiRequests"`
+	ReconcileDurationSec   float64 `json:"reconcileDurationSec"`
+	MeanReconcileLatencyMs float64 `json:"meanReconcileLatencyMs"`
 }
 
 // perfMetricsSample holds the controller-runtime counters scraped from the
-// manager's metrics endpoint for a single apply window.
+// manager's metrics endpoint for a single apply window. Reconcile counters and
+// histograms are filtered strictly to controller="migrainerelease"; APITotal
+// (rest_client_requests_total) has no controller label and is manager-wide.
 type perfMetricsSample struct {
-	Reconciles float64
-	APITotal   float64
-	ManagerRSS float64
+	Reconciles     float64
+	ReconcileSum   float64
+	ReconcileCount float64
+	APITotal       float64
+	ManagerRSS     float64
 }
 
 var perfAppliedLogRE = regexp.MustCompile(`Migration applied successfully`)
@@ -124,14 +140,7 @@ func TestLargeCataloguePreservesOrderAndCompleteness(t *testing.T) {
 	t.Cleanup(stopMetrics)
 
 	budgets := loadPerfBudgets(t)
-	cases := []perfScaleCase{
-		{id: "configmap-100", count: 100, image: false},
-		{id: "image-100", count: 100, image: true},
-		{id: "image-500", count: 500, image: true},
-		{id: "image-1000", count: 1000, image: true},
-	}
-
-	for _, tc := range cases {
+	for _, tc := range perfScaleCases {
 		t.Run(tc.id, func(t *testing.T) {
 			g := gomega.NewWithT(t)
 			ctx, ns, dsnSecret := setupWorkflowDatabase(t, "perf-"+tc.id)
@@ -210,6 +219,11 @@ func runPerfScaleCase(
 	after := scrapePerfManagerMetrics(g, metricsURL)
 	m.Reconciles = math.Max(0, after.Reconciles-before.Reconciles)
 	m.APITotal = math.Max(0, after.APITotal-before.APITotal)
+	m.ReconcileDurationSec = math.Max(0, after.ReconcileSum-before.ReconcileSum)
+	latencyCount := math.Max(0, after.ReconcileCount-before.ReconcileCount)
+	g.Expect(latencyCount).To(gomega.BeNumerically(">", 0),
+		"controller_runtime_reconcile_time_seconds_count{controller=\"migrainerelease\"} must advance during apply")
+	m.MeanReconcileLatencyMs = (m.ReconcileDurationSec / latencyCount) * 1000
 
 	assertReleaseJobIdentity(ctx, g, applied)
 	out, err := runKubectl(ctx, kubectlGet, "job", applied.Status.Attempt.JobName, "-n", ns, "-o", "json")
@@ -491,6 +505,9 @@ func waitForLongReleaseApplied(
 	}
 }
 
+// loadPerfBudgets fails closed: measurement-only mode requires an explicit
+// E2E_PERF_BUDGET_FILE=off. Any missing/unreadable file, malformed JSON,
+// missing case or nonpositive budget aborts the run before migrations start.
 func loadPerfBudgets(t *testing.T) map[string]perfBudget {
 	t.Helper()
 	g := gomega.NewWithT(t)
@@ -503,21 +520,54 @@ func loadPerfBudgets(t *testing.T) map[string]perfBudget {
 		g.Expect(ok).To(gomega.BeTrue())
 		path = filepath.Join(filepath.Dir(thisFile), "testdata", "performance-budgets.json")
 	}
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		t.Logf("no budget file at %s; running measurement-only", path)
-		return nil
-	}
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	var parsed perfBudgetFile
-	g.Expect(json.Unmarshal(raw, &parsed)).To(gomega.Succeed())
-	if parsed.Budgets == nil {
-		parsed.Budgets = make(map[string]perfBudget)
-	}
+	budgets, err := readPerfBudgetFile(path)
+	g.Expect(err).NotTo(gomega.HaveOccurred(),
+		"performance budget gate is fail-closed; set %s=off explicitly for measurement-only runs", perfBudgetFileEnv)
+	g.Expect(validatePerfBudgets(budgets, perfScaleCases)).To(gomega.Succeed())
 	if override := os.Getenv(perfBudgetOverrideEnv); override != "" {
-		g.Expect(applyPerfBudgetOverride(parsed.Budgets, override)).To(gomega.Succeed())
+		g.Expect(applyPerfBudgetOverride(budgets, override)).To(gomega.Succeed())
 	}
-	return parsed.Budgets
+	return budgets
+}
+
+func readPerfBudgetFile(path string) (map[string]perfBudget, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read performance budget file %s: %w", path, err)
+	}
+	var parsed perfBudgetFile
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("decode performance budget file %s: %w", path, err)
+	}
+	if parsed.Budgets == nil {
+		return nil, fmt.Errorf("performance budget file %s has no budgets map", path)
+	}
+	return parsed.Budgets, nil
+}
+
+func validatePerfBudgets(budgets map[string]perfBudget, required []perfScaleCase) error {
+	if len(budgets) == 0 {
+		return fmt.Errorf("performance budgets map is empty")
+	}
+	for _, tc := range required {
+		b, ok := budgets[tc.id]
+		if !ok {
+			return fmt.Errorf("missing performance budget for required case %s", tc.id)
+		}
+		if err := validateSinglePerfBudget(b); err != nil {
+			return fmt.Errorf("case %s: %w", tc.id, err)
+		}
+	}
+	return nil
+}
+
+func validateSinglePerfBudget(b perfBudget) error {
+	if b.EndToEndSeconds <= 0 || math.IsNaN(b.EndToEndSeconds) || math.IsInf(b.EndToEndSeconds, 0) ||
+		b.JobSeconds <= 0 || math.IsNaN(b.JobSeconds) || math.IsInf(b.JobSeconds, 0) ||
+		b.MeanReconcileLatencyMs <= 0 || math.IsNaN(b.MeanReconcileLatencyMs) || math.IsInf(b.MeanReconcileLatencyMs, 0) {
+		return fmt.Errorf("budgets must be positive finite durations (got %+v)", b)
+	}
+	return nil
 }
 
 func applyPerfBudgetOverride(budgets map[string]perfBudget, override string) error {
@@ -525,25 +575,38 @@ func applyPerfBudgetOverride(budgets map[string]perfBudget, override string) err
 	if !ok || caseID == "" {
 		return fmt.Errorf("budget override %q must be <case-id>:<seconds>", override)
 	}
-	val, err := strconv.ParseFloat(secs, 64)
-	if err != nil || val <= 0 {
-		return fmt.Errorf("budget override %q must carry a positive duration in seconds", override)
+	entry, exists := budgets[caseID]
+	if !exists {
+		return fmt.Errorf("budget override targets unknown case %q", caseID)
 	}
-	budgets[caseID] = perfBudget{EndToEndSeconds: val, JobSeconds: val}
+	val, err := strconv.ParseFloat(secs, 64)
+	if err != nil || val <= 0 || math.IsNaN(val) || math.IsInf(val, 0) {
+		return fmt.Errorf("budget override %q must carry a positive finite duration in seconds", override)
+	}
+	entry.EndToEndSeconds = val
+	if err := validateSinglePerfBudget(entry); err != nil {
+		return err
+	}
+	budgets[caseID] = entry
 	return nil
 }
 
 func assertPerfBudget(t *testing.T, budgets map[string]perfBudget, caseID string, m perfScaleMeasurement) {
 	t.Helper()
-	budget, ok := budgets[caseID]
-	if !ok || budget.EndToEndSeconds <= 0 {
-		return
+	if budgets == nil {
+		return // explicit E2E_PERF_BUDGET_FILE=off measurement-only mode
 	}
+	budget, ok := budgets[caseID]
 	g := gomega.NewWithT(t)
+	g.Expect(ok).To(gomega.BeTrue(), "missing performance budget for case %s (fail-closed)", caseID)
+	g.Expect(validateSinglePerfBudget(budget)).To(gomega.Succeed(), "invalid performance budget for case %s", caseID)
 	g.Expect(m.EndToEndSec).To(gomega.BeNumerically("<=", budget.EndToEndSeconds),
 		"%s end-to-end apply %.2fs exceeded budget %.2fs", caseID, m.EndToEndSec, budget.EndToEndSeconds)
 	g.Expect(m.JobSec).To(gomega.BeNumerically("<=", budget.JobSeconds),
 		"%s Job duration %.2fs exceeded budget %.2fs", caseID, m.JobSec, budget.JobSeconds)
+	g.Expect(m.MeanReconcileLatencyMs).To(gomega.BeNumerically("<=", budget.MeanReconcileLatencyMs),
+		"%s mean reconcile latency %.2fms exceeded budget %.2fms",
+		caseID, m.MeanReconcileLatencyMs, budget.MeanReconcileLatencyMs)
 }
 
 // TestPerfUnitBudgetSensitivity checks scale fixture ordering, archive size
@@ -558,12 +621,74 @@ func TestPerfUnitBudgetSensitivity(t *testing.T) {
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(len(archive)).To(gomega.BeNumerically(">", configMapMaxBytes))
 
-	budgets := map[string]perfBudget{"image-100": {EndToEndSeconds: 10, JobSeconds: 10}}
+	budgets := map[string]perfBudget{
+		"image-100": {EndToEndSeconds: 10, JobSeconds: 10, MeanReconcileLatencyMs: 15},
+	}
 	g.Expect(applyPerfBudgetOverride(budgets, "image-100:0.05")).To(gomega.Succeed())
-	g.Expect(budgets["image-100"]).To(gomega.Equal(perfBudget{EndToEndSeconds: 0.05, JobSeconds: 0.05}))
-	g.Expect(applyPerfBudgetOverride(budgets, "missing-separator")).To(gomega.HaveOccurred())
-	g.Expect(applyPerfBudgetOverride(budgets, "image-100:0")).To(gomega.HaveOccurred())
-	g.Expect(applyPerfBudgetOverride(budgets, "image-100:abc")).To(gomega.HaveOccurred())
+	g.Expect(budgets["image-100"]).To(gomega.Equal(perfBudget{
+		EndToEndSeconds: 0.05, JobSeconds: 10, MeanReconcileLatencyMs: 15,
+	}))
+	for _, bad := range []string{
+		"missing-separator", "unknown-case:1", "image-100:0", "image-100:-2",
+		"image-100:NaN", "image-100:+Inf", "image-100:abc",
+	} {
+		g.Expect(applyPerfBudgetOverride(budgets, bad)).To(gomega.HaveOccurred(), "override %q must be rejected", bad)
+	}
+}
+
+// TestPerfUnitBudgetFailClosed verifies that every non-explicit path through
+// the budget gate rejects missing/deleted files, wrong paths, missing cases
+// and nonpositive or missing latency budgets.
+func TestPerfUnitBudgetFailClosed(t *testing.T) {
+	g := gomega.NewWithT(t)
+	t.Setenv(perfBudgetFileEnv, "off")
+	g.Expect(loadPerfBudgets(t)).To(gomega.BeNil(), "only explicit off opts out of budget enforcement")
+
+	valid := make(map[string]perfBudget, len(perfScaleCases))
+	for _, tc := range perfScaleCases {
+		valid[tc.id] = perfBudget{EndToEndSeconds: 20, JobSeconds: 15, MeanReconcileLatencyMs: 25}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "budgets.json")
+	writeBudgets := func(b map[string]perfBudget) {
+		raw, err := json.Marshal(perfBudgetFile{Version: 1, Budgets: b})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(os.WriteFile(path, raw, 0o600)).To(gomega.Succeed())
+	}
+
+	writeBudgets(valid)
+	loaded, err := readPerfBudgetFile(path)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(validatePerfBudgets(loaded, perfScaleCases)).To(gomega.Succeed())
+
+	// Deleted file and wrong path must both fail closed.
+	g.Expect(os.Remove(path)).To(gomega.Succeed())
+	_, err = readPerfBudgetFile(path)
+	g.Expect(err).To(gomega.HaveOccurred(), "deleted budget file must fail")
+	_, err = readPerfBudgetFile(filepath.Join(dir, "wrong", "missing.json"))
+	g.Expect(err).To(gomega.HaveOccurred(), "wrong budget path must fail")
+
+	// Malformed JSON must fail closed.
+	g.Expect(os.WriteFile(path, []byte("{broken"), 0o600)).To(gomega.Succeed())
+	_, err = readPerfBudgetFile(path)
+	g.Expect(err).To(gomega.HaveOccurred(), "malformed budget JSON must fail")
+
+	// A missing required case must fail closed.
+	missingCase := maps.Clone(valid)
+	delete(missingCase, "image-500")
+	g.Expect(validatePerfBudgets(missingCase, perfScaleCases)).To(gomega.HaveOccurred())
+
+	// Nonpositive or omitted (zero) latency/duration budgets must fail closed.
+	for _, bad := range []perfBudget{
+		{EndToEndSeconds: 0, JobSeconds: 15, MeanReconcileLatencyMs: 25},
+		{EndToEndSeconds: 20, JobSeconds: -1, MeanReconcileLatencyMs: 25},
+		{EndToEndSeconds: 20, JobSeconds: 15, MeanReconcileLatencyMs: 0},
+		{EndToEndSeconds: math.NaN(), JobSeconds: 15, MeanReconcileLatencyMs: 25},
+	} {
+		invalid := maps.Clone(valid)
+		invalid["image-1000"] = bad
+		g.Expect(validatePerfBudgets(invalid, perfScaleCases)).To(gomega.HaveOccurred(), "budget %+v must fail", bad)
+	}
 }
 
 func startPerfManagerMetrics(g gomega.Gomega) (string, func()) {
@@ -629,6 +754,12 @@ func scrapePerfManagerMetrics(g gomega.Gomega, baseURL string) perfMetricsSample
 		case strings.HasPrefix(fields[0], `controller_runtime_reconcile_total{`) &&
 			strings.Contains(fields[0], `controller="migrainerelease"`):
 			sample.Reconciles += val
+		case strings.HasPrefix(fields[0], `controller_runtime_reconcile_time_seconds_sum{`) &&
+			strings.Contains(fields[0], `controller="migrainerelease"`):
+			sample.ReconcileSum += val
+		case strings.HasPrefix(fields[0], `controller_runtime_reconcile_time_seconds_count{`) &&
+			strings.Contains(fields[0], `controller="migrainerelease"`):
+			sample.ReconcileCount += val
 		case strings.HasPrefix(fields[0], "rest_client_requests_total{"):
 			sample.APITotal += val
 		case fields[0] == "process_resident_memory_bytes":
