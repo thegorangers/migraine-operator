@@ -22,3 +22,31 @@ jobs:
         run: make lint-config
       - name: Run linter
         run: make lint
+
+  # Dependency and configuration scanning on every PR; findings are triaged
+  # per docs/release-verification.md and time-boxed in .trivyignore.
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Scan Go dependencies and source with govulncheck
+        run: make scan-deps
+
+      - name: Scan manifests, Dockerfiles and secrets with Trivy
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '1'

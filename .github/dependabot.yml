@@ -1,0 +1,19 @@
+# Keep Go modules, GitHub Actions, and the digest-pinned distroless base
+# image (Dockerfile) on reviewed update PRs instead of floating silently.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

@@ -20,6 +20,9 @@ permissions:
   # GitHub OIDC token for a short-lived Sigstore Fulcio cert. No long-lived
   # signing key is stored anywhere.
   id-token: write
+  # attestations: write — actions/attest-build-provenance records SLSA build
+  # provenance for the published image digests.
+  attestations: write
 
 jobs:
   test:
@@ -40,8 +43,94 @@ jobs:
         # /usr/local/kubebuilder/bin/etcd.
         run: make test
 
+  # Non-publishing consumer dry-run: verifies exact commit/tag binding,
+  # generated drift, tidy modules, checksums, SBOM, provenance, and the
+  # negative fixtures before any registry or GitHub release write happens.
+  verify-candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches checked-out commit
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          TAG_COMMIT=$(git rev-list -n 1 "$GITHUB_REF_NAME")
+          if [ "$TAG_COMMIT" != "$GIT_SHA" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} points at ${TAG_COMMIT}, not ${GIT_SHA}"
+            exit 1
+          fi
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Check generated manifests and deepcopy are current
+        run: |
+          make manifests generate
+          if ! git diff --quiet -- config api; then
+            echo "::error::Generated files are out of date. Run 'make manifests generate' and commit the result."
+            git --no-pager diff -- config api
+            exit 1
+          fi
+
+      - name: Check go.mod is tidy
+        run: |
+          go mod tidy
+          if ! git diff --quiet -- go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' and commit the result."
+            git --no-pager diff -- go.mod go.sum
+            exit 1
+          fi
+
+      - name: Install ko and cosign (pinned)
+        uses: ko-build/setup-ko@v0.9
+        with:
+          version: v0.19.2
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Run release-verification negative fixtures
+        run: make test-release-verification
+
+      - name: Run non-publishing release dry-run
+        run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
+
+      - name: Upload dry-run candidate bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-candidate-dry-run
+          path: |
+            ${{ runner.temp }}/candidate/candidate.json
+            ${{ runner.temp }}/candidate/checksums.txt
+            ${{ runner.temp }}/candidate/sbom.spdx.json
+            ${{ runner.temp }}/candidate/provenance.json
+
+      - name: Scan dependencies with govulncheck
+        run: make scan-deps
+
+      - name: Scan source and manifests with Trivy
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '1'
+
   release:
-    needs: test
+    needs: [test, verify-candidate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -61,14 +150,19 @@ jobs:
 
       - name: Install ko
         uses: ko-build/setup-ko@v0.9
+        with:
+          version: v0.19.2
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.2
+        with:
+          cosign-release: v3.0.6
 
       - name: Build and push image
         id: ko
         env:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migraine-operator
+          GIT_SHA: ${{ github.sha }}
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           # A release candidate must not move :latest. RELEASE.md's rc flow
@@ -93,6 +187,7 @@ jobs:
             --image-label="org.opencontainers.image.description=K8s operator for migraine database migrations" \
             --image-label="org.opencontainers.image.licenses=Apache-2.0" \
             --image-label="org.opencontainers.image.version=${VERSION}" \
+            --image-label="org.opencontainers.image.revision=${GIT_SHA}" \
             > image-ref.txt
           DIGEST=$(cat image-ref.txt)
           echo "Resolved image index digest: ${DIGEST}"
@@ -104,6 +199,13 @@ jobs:
 
       - name: Sign image (keyless)
         run: cosign sign --yes "${{ steps.ko.outputs.digest }}"
+
+      - name: Attest build provenance (operator)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/thegorangers/migraine-operator
+          subject-digest: ${{ steps.ko.outputs.digest }}
+          push-to-registry: true
 
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
@@ -123,6 +225,7 @@ jobs:
         id: ko-migrainectl
         env:
           KO_DOCKER_REPO: ghcr.io/thegorangers/migrainectl
+          GIT_SHA: ${{ github.sha }}
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           # A release candidate must not move :latest. RELEASE.md's rc flow
@@ -144,6 +247,7 @@ jobs:
             --image-label="org.opencontainers.image.description=migrainectl: out-of-band CLI for Helm release storage rewriting" \
             --image-label="org.opencontainers.image.licenses=Apache-2.0" \
             --image-label="org.opencontainers.image.version=${VERSION}" \
+            --image-label="org.opencontainers.image.revision=${GIT_SHA}" \
             > migrainectl-image-ref.txt
           DIGEST=$(cat migrainectl-image-ref.txt)
           echo "Resolved migrainectl image index digest: ${DIGEST}"
@@ -155,6 +259,13 @@ jobs:
 
       - name: Sign migrainectl image (keyless)
         run: cosign sign --yes "${{ steps.ko-migrainectl.outputs.digest }}"
+
+      - name: Attest build provenance (migrainectl)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/thegorangers/migrainectl
+          subject-digest: ${{ steps.ko-migrainectl.outputs.digest }}
+          push-to-registry: true
 
       - name: Generate migrainectl SBOM
         uses: anchore/sbom-action@v0
@@ -171,7 +282,7 @@ jobs:
             "${{ steps.ko-migrainectl.outputs.digest }}"
 
   release-binaries:
-    needs: test
+    needs: [test, verify-candidate]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -196,7 +307,7 @@ jobs:
         run: |
           VERSION=${GITHUB_REF_NAME#v}
           OUT=migrainectl_${VERSION}_${GOOS}_${GOARCH}
-          go build -ldflags "-s -w" -o "${OUT}" ./cmd/migrainectl
+          go build -trimpath -ldflags "-s -w" -o "${OUT}" ./cmd/migrainectl
           tar czf "${OUT}.tar.gz" "${OUT}"
 
       - name: Attach binary to release
@@ -206,3 +317,27 @@ jobs:
           # Without this an rc is published as the newest release and shows up
           # as the one to install.
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  # Runs once after all four matrix legs have uploaded, so checksums.txt covers
+  # every binary rather than whichever leg happened to finish first.
+  release-checksums:
+    needs: [release, release-binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download all migrainectl release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TAG: ${{ github.ref_name }}
+        run: gh release download "$GIT_TAG" --pattern 'migrainectl_*.tar.gz'
+
+      - name: Generate checksums.txt
+        run: sha256sum migrainectl_*.tar.gz > checksums.txt
+
+      - name: Attach checksums.txt to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_TAG: ${{ github.ref_name }}
+        run: gh release upload "$GIT_TAG" checksums.txt --clobber

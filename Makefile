@@ -64,6 +64,18 @@ test: manifests generate fmt vet setup-envtest kustomize ## Run tests.
 verify-docs: ## Verify documentation examples, referenced commands, links, and condition reasons.
 	./hack/verify-docs.sh
 
+.PHONY: test-release-verification
+test-release-verification: ## Run positive and negative candidate-verification fixtures.
+	./hack/test-release-verification.sh
+
+.PHONY: release-dry-run
+release-dry-run: ## Build and verify a candidate locally without pushing images, tags, or releases.
+	RELEASE_DRY_RUN_TAG="$(RELEASE_DRY_RUN_TAG)" ./hack/release-dry-run.sh "$(RELEASE_DRY_RUN_DIR)"
+
+.PHONY: scan-deps
+scan-deps: govulncheck ## Scan Go dependencies and source for known vulnerabilities with govulncheck.
+	$(GOVULNCHECK) ./...
+
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
 # CertManager is installed by default; skip with:
@@ -285,6 +297,16 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
+GOVULNCHECK_VERSION ?= v1.7.0
+GOVULNCHECK ?= $(LOCALBIN)/govulncheck
+
+RELEASE_DRY_RUN_TAG ?= v1.7.0-rc.1
+RELEASE_DRY_RUN_DIR ?=
+
+.PHONY: govulncheck
+govulncheck: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
+$(GOVULNCHECK): $(LOCALBIN)
+	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
