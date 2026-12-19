@@ -11,7 +11,7 @@ set -euo pipefail
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO_ROOT"
 
-TAG=${RELEASE_DRY_RUN_TAG:-v1.7.0-rc.1}
+TAG=$("$REPO_ROOT/hack/check-candidate-tag.sh")
 VERSION=${TAG#v}
 COMMIT=$(git rev-parse HEAD)
 OUT_DIR=${1:-$(mktemp -d "${TMPDIR:-/tmp}/migraine-release-dry-run.XXXXXX")}
@@ -132,4 +132,4 @@ jq -n --arg c "$COMMIT" --arg t "$TAG" --arg v "$VERSION" --arg op "$OP_REF" --a
 
 ./hack/verify-release-candidate.sh \
   --dir "$OUT_DIR" --commit "$COMMIT" --tag "$TAG" --cosign-key "$OUT_DIR/dryrun.pub"
-printf 'Dry-run candidate verified at %s (nothing published)\n' "$OUT_DIR"
+printf 'Dry-run candidate verified at %s (nothing published; single-arch linux/amd64 images — multi-arch index consumer verification pending Task 7)\n' "$OUT_DIR"

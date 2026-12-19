@@ -10,6 +10,8 @@ This page covers how release candidates for `migraine-operator` are verified bef
 
 A release candidate (`vX.Y.Z-rcN`) is marked as a GitHub prerelease and never moves the `latest` container tag.
 
+**Verification scope:** the non-publishing dry-run builds and scans single-platform `linux/amd64` image tarballs (`ko build --push=false --platform=linux/amd64`) to stay fast and disk-bounded. End-to-end consumer verification of the published multi-arch OCI image index (`linux/amd64` and `linux/arm64` manifest resolution and digest pinning) is PENDING for Task 7 clean-room acceptance.
+
 ## Pre-publication gate
 
 `release.yml` runs the `verify-candidate` job before `release` and `release-binaries` can start:

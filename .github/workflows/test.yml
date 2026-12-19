@@ -109,6 +109,16 @@ jobs:
           trivyignores: .trivyignore
           exit-code: '1'
 
+      - name: Scan built migrainectl container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/migrainectl.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
+
       - name: Verify candidate in a clean Kind cluster and smoke apply
         run: |
           export PATH="$PWD/bin:$PATH"
