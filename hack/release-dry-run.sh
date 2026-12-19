@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Non-publishing release dry-run for migraine-operator.
-# Builds the exact checked-out commit with ko (--push=false), emits an SPDX
-# SBOM and SLSA provenance statement, renders the digest-pinned install bundle,
-# signs the checksums with an ephemeral throwaway key, and runs the
-# consumer-like verifier. Publishes nothing and uses no real signing identity.
+# Builds the exact checked-out commit with ko (--push=false) for BOTH release
+# images (operator and migrainectl), builds the migrainectl binary archives,
+# emits SPDX SBOMs and SLSA provenance for both images, renders the
+# digest-pinned install bundle, signs checksums/SBOMs/provenance with an
+# ephemeral throwaway key, and runs the consumer-like verifier. Publishes
+# nothing and uses no real signing identity.
 set -euo pipefail
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -15,7 +17,12 @@ COMMIT=$(git rev-parse HEAD)
 OUT_DIR=${1:-$(mktemp -d "${TMPDIR:-/tmp}/migraine-release-dry-run.XXXXXX")}
 KO_BIN=${KO:-ko}
 COSIGN_BIN=${COSIGN:-cosign}
+COSIGN_PASSWORD=${COSIGN_PASSWORD:-test-password}
 REPO_IMAGE=${KO_DOCKER_REPO:-ghcr.io/thegorangers/migraine-operator}
+CTL_IMAGE=${KO_MIGRAINELCTL_REPO:-ghcr.io/thegorangers/migrainectl}
+# Full release matrix runs in CI; local disk-constrained runs default to the
+# host target while still exercising the real archive + checksum path.
+DRY_RUN_TARGETS=${RELEASE_DRY_RUN_TARGETS:-linux/amd64}
 
 case "$OUT_DIR" in
   ""|"/"|"$HOME"|"$REPO_ROOT") echo "FAIL: unsafe output directory '$OUT_DIR'" >&2; exit 1 ;;
@@ -33,72 +40,96 @@ if ! git diff --quiet -- config api; then
   exit 1
 fi
 
-# ko writes the image tarball, SBOM, and digest without pushing to a registry.
-(cd "$OUT_DIR/src" && \
-  KO_DOCKER_REPO="$REPO_IMAGE" SOURCE_DATE_EPOCH=$(git -C "$REPO_ROOT" show -s --format=%ct HEAD) \
-  "$KO_BIN" build ./cmd/ \
-    --bare \
-    --push=false \
-    --platform=linux/amd64 \
-    --tags="$VERSION" \
-    --sbom=spdx \
-    --sbom-dir="$OUT_DIR/sbom" \
-    --tarball="$OUT_DIR/operator.tar" \
-    --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
-    --image-label="org.opencontainers.image.revision=${COMMIT}" \
-    --image-label="org.opencontainers.image.version=${VERSION}" \
-    > "$OUT_DIR/image-ref.txt")
+EPOCH=$(git show -s --format=%ct HEAD)
 
-IMAGE_DIGEST_REF=$(tr -d '[:space:]' < "$OUT_DIR/image-ref.txt")
-[[ "$IMAGE_DIGEST_REF" =~ @sha256:[0-9a-f]{64}$ ]] || {
-  echo "FAIL: ko did not return a digest-pinned image reference: ${IMAGE_DIGEST_REF}" >&2
-  exit 1
+build_image() {
+  local repo=$1 main=$2 tarball=$3 sbom_out=$4 prov_out=$5 ref_out=$6
+  (cd "$OUT_DIR/src" && \
+    KO_DOCKER_REPO="$repo" SOURCE_DATE_EPOCH="$EPOCH" \
+    "$KO_BIN" build "$main" \
+      --bare \
+      --push=false \
+      --platform=linux/amd64 \
+      --tags="$VERSION" \
+      --sbom=spdx \
+      --sbom-dir="$OUT_DIR/sbom-${main##*/}" \
+      --tarball="$OUT_DIR/$tarball" \
+      --image-label="org.opencontainers.image.source=https://github.com/thegorangers/migraine-operator" \
+      --image-label="org.opencontainers.image.revision=${COMMIT}" \
+      --image-label="org.opencontainers.image.version=${VERSION}" \
+      > "$ref_out")
+
+  local digest_ref
+  digest_ref=$(tr -d '[:space:]' < "$ref_out")
+  [[ "$digest_ref" =~ @sha256:[0-9a-f]{64}$ ]] || {
+    echo "FAIL: ko did not return a digest-pinned image reference for ${repo}: ${digest_ref}" >&2
+    exit 1
+  }
+
+  local sbom_file
+  sbom_file=$(find "$OUT_DIR/sbom-${main##*/}" -name '*.spdx.json' | head -n1)
+  [[ -n "$sbom_file" ]] || { echo "FAIL: ko did not emit an SPDX SBOM for ${repo}" >&2; exit 1; }
+  cp "$sbom_file" "$OUT_DIR/$sbom_out"
+
+  jq -n --arg d "${digest_ref##*@sha256:}" --arg n "$repo" --arg c "$COMMIT" --arg v "$VERSION" '{
+    _type: "https://in-toto.io/Statement/v0.1",
+    predicateType: "https://slsa.dev/provenance/v1",
+    subject: [{name: $n, digest: {sha256: $d}}],
+    predicate: {buildDefinition: {externalParameters: {commit: $c, version: $v}}}
+  }' > "$OUT_DIR/$prov_out"
+  printf '%s' "$digest_ref"
 }
 
+OP_REF=$(build_image "$REPO_IMAGE" ./cmd/ operator.tar sbom-operator.spdx.json provenance-operator.json "$OUT_DIR/operator-ref.txt")
+CTL_REF=$(build_image "$CTL_IMAGE" ./cmd/migrainectl migrainectl.tar sbom-migrainectl.spdx.json provenance-migrainectl.json "$OUT_DIR/migrainectl-ref.txt")
+
 # Render the install bundle from the clean source archive against the exact
-# digest rather than a mutable tag (leaves the working tree untouched).
+# operator digest rather than a mutable tag (leaves the working tree untouched).
 make kustomize
-(cd "$OUT_DIR/src/config/manager" && "$REPO_ROOT/bin/kustomize" edit set image controller="$IMAGE_DIGEST_REF")
+(cd "$OUT_DIR/src/config/manager" && "$REPO_ROOT/bin/kustomize" edit set image controller="$OP_REF")
 "$REPO_ROOT/bin/kustomize" build "$OUT_DIR/src/config/default" > "$OUT_DIR/dist/install.yaml"
 
-SBOM_FILE=$(find "$OUT_DIR/sbom" -name '*.spdx.json' | head -n1)
-[[ -n "$SBOM_FILE" ]] || { echo "FAIL: ko did not emit an SPDX SBOM" >&2; exit 1; }
-cp "$SBOM_FILE" "$OUT_DIR/sbom.spdx.json"
+# Build the actual migrainectl release archives for the selected targets.
+for target in $DRY_RUN_TARGETS; do
+  GOOS=${target%/*}
+  GOARCH=${target#*/}
+  OUT="migrainectl_${VERSION}_${GOOS}_${GOARCH}"
+  (cd "$OUT_DIR/src" && \
+    CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+    go build -trimpath -ldflags "-s -w" -o "$OUT_DIR/$OUT" ./cmd/migrainectl)
+  tar -czf "$OUT_DIR/${OUT}.tar.gz" -C "$OUT_DIR" "$OUT"
+  rm -f "$OUT_DIR/$OUT"
+done
 
-jq -n --arg d "${IMAGE_DIGEST_REF##*@sha256:}" --arg c "$COMMIT" --arg v "$VERSION" '{
-  _type: "https://in-toto.io/Statement/v0.1",
-  predicateType: "https://slsa.dev/provenance/v1",
-  subject: [{name: "ghcr.io/thegorangers/migraine-operator", digest: {sha256: $d}}],
-  predicate: {buildDefinition: {externalParameters: {commit: $c, version: $v}}}
-}' > "$OUT_DIR/provenance.json"
+# Sign and verify the exact artifacts that release.yml publishes.
+(cd "$OUT_DIR" && sha256sum operator.tar migrainectl.tar migrainectl_*.tar.gz dist/install.yaml > checksums.txt)
 
-(cd "$OUT_DIR" && sha256sum operator.tar dist/install.yaml > checksums.txt)
-
-# Ephemeral dry-run signing key: proves the sign/verify path without touching
-# Sigstore, a real identity, or any repository secret.
-if [[ "${SKIP_LOCAL_SIGN:-false}" != true ]]; then
-  COSIGN_PASSWORD=test-password "$COSIGN_BIN" generate-key-pair --output-key-prefix "$OUT_DIR/dryrun" >/dev/null 2>&1
-  COSIGN_PASSWORD=test-password "$COSIGN_BIN" sign-blob --yes \
+COSIGN_PASSWORD="$COSIGN_PASSWORD" "$COSIGN_BIN" generate-key-pair --output-key-prefix "$OUT_DIR/dryrun" >/dev/null 2>&1
+for f in checksums.txt sbom-operator.spdx.json provenance-operator.json sbom-migrainectl.spdx.json provenance-migrainectl.json; do
+  COSIGN_PASSWORD="$COSIGN_PASSWORD" "$COSIGN_BIN" sign-blob --yes \
     --tlog-upload=false --use-signing-config=false --new-bundle-format=false \
     --key "$OUT_DIR/dryrun.key" \
-    --output-signature "$OUT_DIR/checksums.txt.sig" "$OUT_DIR/checksums.txt" >/dev/null 2>&1
-fi
+    --output-signature "$OUT_DIR/${f}.sig" "$OUT_DIR/$f" >/dev/null 2>&1
+done
 
-jq -n --arg c "$COMMIT" --arg t "$TAG" --arg v "$VERSION" --arg ref "$IMAGE_DIGEST_REF" '{
+ARCHIVES_JSON=$(cd "$OUT_DIR" && printf '%s\n' migrainectl_*.tar.gz | jq -R . | jq -s .)
+jq -n --arg c "$COMMIT" --arg t "$TAG" --arg v "$VERSION" --arg op "$OP_REF" --arg ctl "$CTL_REF" \
+  --argjson archives "$ARCHIVES_JSON" \
+  --arg prerelease "$([[ "$VERSION" == *-* ]] && echo true || echo false)" '{
   repository: "thegorangers/migraine-operator",
   commit: $c,
   tag: $t,
   version: $v,
-  prerelease: ($v | contains("-")),
+  prerelease: ($prerelease == "true"),
   checksums: "checksums.txt",
-  artifacts: ["operator.tar"],
+  artifacts: (["operator.tar", "migrainectl.tar"] + $archives),
   bundles: ["dist/install.yaml"],
-  images: [{ref: $ref, tags: ([$v] + (if ($v | contains("-")) then [] else ["latest"] end)), sbom: "sbom.spdx.json", provenance: "provenance.json"}]
+  images: [
+    {ref: $op, tags: ([$v] + (if ($prerelease == "true") then [] else ["latest"] end)), sbom: "sbom-operator.spdx.json", provenance: "provenance-operator.json"},
+    {ref: $ctl, tags: ([$v] + (if ($prerelease == "true") then [] else ["latest"] end)), sbom: "sbom-migrainectl.spdx.json", provenance: "provenance-migrainectl.json"}
+  ]
 }' > "$OUT_DIR/candidate.json"
 
-VERIFY_ARGS=(--dir "$OUT_DIR" --commit "$COMMIT" --tag "$TAG")
-if [[ "${SKIP_LOCAL_SIGN:-false}" != true ]]; then
-  VERIFY_ARGS+=(--cosign-key "$OUT_DIR/dryrun.pub")
-fi
-./hack/verify-release-candidate.sh "${VERIFY_ARGS[@]}"
+./hack/verify-release-candidate.sh \
+  --dir "$OUT_DIR" --commit "$COMMIT" --tag "$TAG" --cosign-key "$OUT_DIR/dryrun.pub"
 printf 'Dry-run candidate verified at %s (nothing published)\n' "$OUT_DIR"

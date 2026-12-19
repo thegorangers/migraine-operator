@@ -95,7 +95,19 @@ jobs:
         run: make test-release-verification
 
       - name: Build dry-run candidate without publishing
+        env:
+          RELEASE_DRY_RUN_TARGETS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
         run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
+
+      - name: Scan built operator container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/operator.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
 
       - name: Verify candidate in a clean Kind cluster and smoke apply
         run: |

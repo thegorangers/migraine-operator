@@ -4,7 +4,7 @@ Thanks for your interest. This is a small, solo-maintained project — keep PRs 
 
 ## Prerequisites
 
-- Go 1.25+ (see `go.mod`)
+- Go 1.26+ (see `go.mod`)
 - Docker (envtest assets + e2e via kind)
 - kubebuilder toolchain (`make` installs `setup-envtest`, `controller-gen`, etc. via `bin/`)
 - `kubectl`, `kustomize`

@@ -17,12 +17,16 @@ A release candidate (`vX.Y.Z-rcN`) is marked as a GitHub prerelease and never mo
 1. Checks out the exact commit and, for a tag push, verifies `git rev-list -n 1 <tag>` equals `github.sha`.
 2. Regenerates CRDs, RBAC, webhooks, and DeepCopy (`make manifests generate`) and fails if `config/` or `api/` drifted. Runs `go mod tidy` and fails on any diff in `go.mod` or `go.sum`.
 3. Runs `make test-release-verification` (`hack/test-release-verification.sh`). The negative fixtures must all be rejected:
+   - a candidate verified without a cryptographic trust root (`--cosign-key` or `--cosign-identity` is mandatory);
    - altered archive bytes or a changed checksum (`sha256sum --strict --check` fails);
    - a release candidate carrying the floating `latest` tag;
    - a tag or commit mismatch against the checked-out source;
-   - an install bundle referencing a floating tag instead of the verified digest.
-4. Runs `make release-dry-run` (`hack/release-dry-run.sh`). This extracts `git archive HEAD` into a temporary directory, builds the image with `ko build --push=false`, writes the SPDX SBOM, SLSA provenance statement, and `checksums.txt`, and signs the checksums with an ephemeral throwaway cosign key. It pushes nothing and uses no real signing identity or repository secret.
-5. Scans Go dependencies with `govulncheck` (`make scan-deps`) and scans the source tree and manifests with Trivy (`vuln,secret,misconfig`, failing on unfixed CRITICAL and HIGH findings).
+   - an install bundle referencing a floating tag instead of the verified digest;
+   - an unsigned SBOM or provenance file, or a signed provenance file altered after signing.
+4. Runs `make release-dry-run` (`hack/release-dry-run.sh`). This extracts `git archive HEAD` into a temporary directory, builds both release images (`migraine-operator` and `migrainectl`) plus the `migrainectl` binary archives with `ko build --push=false` and `go build`, writes the SPDX SBOMs, SLSA provenance statements, and `checksums.txt`, and signs the checksums, SBOMs, and provenance with an ephemeral throwaway cosign key. It pushes nothing and uses no real signing identity or repository secret.
+5. Scans Go dependencies with `govulncheck` (`make scan-deps`) and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
+
+After all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt`, signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release.
 
 The same verifier runs in `test.yml` on every pull request, followed by `hack/smoke-kind-candidate.sh`, which creates a fresh Kind cluster, loads the dry-run image archive, applies the digest-pinned bundle, waits for the controller rollout and webhook CA injection, and runs `kubectl apply --dry-run=server` on the sample `MigraineRelease`.
 
@@ -34,7 +38,14 @@ Replace `<tag>` (for example `v1.7.0-rc.1`) with the release you intend to deplo
 
 ```bash
 gh release download <tag> --repo thegorangers/migraine-operator \
-  --pattern 'migrainectl_*.tar.gz' --pattern 'checksums.txt'
+  --pattern 'migrainectl_*.tar.gz' --pattern 'checksums.txt*'
+
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+
 sha256sum --strict --check checksums.txt
 ```
 
@@ -59,7 +70,15 @@ cosign verify-attestation \
 
 ### 3. Verify build provenance
 
+Verify the SLSA v1 provenance attestation attached to the image digest (or use `gh attestation verify --repo thegorangers/migraine-operator oci://ghcr.io/thegorangers/migraine-operator:<version>`):
+
 ```bash
+cosign verify-attestation \
+  --type slsaprovenance1 \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/thegorangers/migraine-operator:<version>
+
 gh attestation verify \
   --repo thegorangers/migraine-operator \
   oci://ghcr.io/thegorangers/migraine-operator:<version>
@@ -97,6 +116,7 @@ Local Kind smoke testing requires pulling `kindest/node` and the base image into
 ## Scanning and triage process
 
 - `govulncheck` (pinned via `GOVULNCHECK_VERSION` in `Makefile`) runs in `lint.yml` (`security-scan`) and `release.yml` (`verify-candidate`). A reachable vulnerability fails the build; unreachable module requirements are still upgraded when a compatible fix exists.
-- Trivy (`aquasecurity/trivy-action@0.36.0`) scans dependencies, Dockerfiles, Kubernetes manifests, and secrets on the same jobs. CRITICAL and HIGH findings with an available fix fail the job (`ignore-unfixed: true`).
+- Trivy (`aquasecurity/trivy-action@v0.36.0`) scans dependencies, Dockerfiles, Kubernetes manifests, secrets, and the built container image tarballs on the same jobs. CRITICAL and HIGH findings fail the job even when no upstream fix has been published yet.
+- The build toolchain is pinned to `go1.26.12` (with `golang.org/x/net v0.64.0`), which is the supported Go 1.26 release line and clears the earlier Go 1.25 standard library and x/net advisories.
 - Dependabot (`.github/dependabot.yml`) opens weekly update PRs for Go modules, GitHub Actions, and the Dockerfile base image. `.ko.yaml` pins `gcr.io/distroless/static:nonroot` by multi-arch index digest so a base-image change is always an explicit, reviewable diff.
 - A finding that cannot be fixed immediately may be added to `.trivyignore` only with an owner, a linked issue explaining why the vulnerable path is unreachable or the risk is accepted, and an expiry date at most 30 days out. Expired or unexplained suppressions must be removed and the release blocked.

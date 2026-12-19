@@ -103,6 +103,8 @@ jobs:
         run: make test-release-verification
 
       - name: Run non-publishing release dry-run
+        env:
+          RELEASE_DRY_RUN_TARGETS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
         run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
 
       - name: Upload dry-run candidate bundle
@@ -112,20 +114,41 @@ jobs:
           path: |
             ${{ runner.temp }}/candidate/candidate.json
             ${{ runner.temp }}/candidate/checksums.txt
-            ${{ runner.temp }}/candidate/sbom.spdx.json
-            ${{ runner.temp }}/candidate/provenance.json
+            ${{ runner.temp }}/candidate/sbom-operator.spdx.json
+            ${{ runner.temp }}/candidate/provenance-operator.json
+            ${{ runner.temp }}/candidate/sbom-migrainectl.spdx.json
+            ${{ runner.temp }}/candidate/provenance-migrainectl.json
 
       - name: Scan dependencies with govulncheck
         run: make scan-deps
 
       - name: Scan source and manifests with Trivy
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
           scanners: vuln,secret,misconfig
           severity: CRITICAL,HIGH
-          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+      - name: Scan built operator container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/operator.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+      - name: Scan built migrainectl container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/migrainectl.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
           trivyignores: .trivyignore
           exit-code: '1'
 
@@ -336,8 +359,21 @@ jobs:
       - name: Generate checksums.txt
         run: sha256sum migrainectl_*.tar.gz > checksums.txt
 
-      - name: Attach checksums.txt to release
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Sign checksums.txt (keyless)
+        run: cosign sign-blob --yes --bundle checksums.txt.sigstore.json checksums.txt
+
+      - name: Attest release checksums (GitHub artifact attestation)
+        uses: actions/attest@v4
+        with:
+          subject-checksums: checksums.txt
+
+      - name: Attach checksums.txt and signature to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GIT_TAG: ${{ github.ref_name }}
-        run: gh release upload "$GIT_TAG" checksums.txt --clobber
+        run: gh release upload "$GIT_TAG" checksums.txt checksums.txt.sigstore.json --clobber

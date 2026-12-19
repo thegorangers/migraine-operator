@@ -41,7 +41,14 @@ done
 
 [[ -n "$CANDIDATE_DIR" && -d "$CANDIDATE_DIR" ]] || fail "--dir must point to an existing candidate directory"
 [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "--commit must be an exact 40-character lowercase git SHA"
+if [[ -z "$COSIGN_KEY" && -z "$COSIGN_IDENTITY" ]]; then
+  fail "cryptographic trust configuration is required (--cosign-key for dry-runs or --cosign-identity for published releases)"
+fi
+if [[ -n "$COSIGN_KEY" && -n "$COSIGN_IDENTITY" ]]; then
+  fail "pass either --cosign-key or --cosign-identity, not both"
+fi
 command -v jq >/dev/null 2>&1 || fail "jq is required to validate the candidate manifest and SBOM"
+command -v cosign >/dev/null 2>&1 || fail "cosign is required for signature and attestation verification"
 
 MANIFEST="$CANDIDATE_DIR/candidate.json"
 [[ -f "$MANIFEST" ]] || fail "missing candidate manifest: $MANIFEST"
@@ -130,26 +137,55 @@ while IFS=$'\t' read -r ref sbom_rel prov_rel; do
     and any(.subject[]?; .digest.sha256 == $d)
   ' "$CANDIDATE_DIR/$prov_rel" >/dev/null 2>&1 \
     || fail "provenance ${prov_rel} is not a valid SLSA statement for image digest sha256:${digest}"
+
+  # In local dry-run mode, the SBOM and provenance must themselves carry a
+  # valid detached signature from the ephemeral trust root; unsigned JSON is
+  # never accepted as evidence.
+  if [[ -n "$COSIGN_KEY" ]]; then
+    [[ -f "$CANDIDATE_DIR/${sbom_rel}.sig" ]] || fail "missing SBOM signature: ${sbom_rel}.sig"
+    [[ -f "$CANDIDATE_DIR/${prov_rel}.sig" ]] || fail "missing provenance signature: ${prov_rel}.sig"
+    cosign verify-blob --new-bundle-format=false --insecure-ignore-tlog \
+      --key "$COSIGN_KEY" --signature "$CANDIDATE_DIR/${sbom_rel}.sig" "$CANDIDATE_DIR/$sbom_rel" >/dev/null 2>&1 \
+      || fail "cosign signature verification failed for SBOM ${sbom_rel}"
+    cosign verify-blob --new-bundle-format=false --insecure-ignore-tlog \
+      --key "$COSIGN_KEY" --signature "$CANDIDATE_DIR/${prov_rel}.sig" "$CANDIDATE_DIR/$prov_rel" >/dev/null 2>&1 \
+      || fail "cosign signature verification failed for provenance ${prov_rel}"
+  fi
 done < <(jq -r '.images[] | [.ref, (.sbom // ""), (.provenance // "")] | @tsv' "$MANIFEST")
 
-# 6. Optional signature verification. Local dry-runs use an ephemeral test key
-# (--cosign-key); published releases pass --cosign-identity for keyless OIDC.
+# 6. Signature and authenticated attestation verification.
 if [[ -n "$COSIGN_KEY" ]]; then
-  command -v cosign >/dev/null 2>&1 || fail "cosign is required for --cosign-key verification"
   [[ -f "$CHECKSUMS_FILE.sig" ]] || fail "missing checksum signature: ${CHECKSUMS_FILE}.sig"
   cosign verify-blob --new-bundle-format=false --insecure-ignore-tlog \
     --key "$COSIGN_KEY" --signature "${CHECKSUMS_FILE}.sig" "$CHECKSUMS_FILE" >/dev/null 2>&1 \
     || fail "cosign signature verification failed for ${CHECKSUMS_FILE}"
-fi
-if [[ -n "$COSIGN_IDENTITY" ]]; then
-  command -v cosign >/dev/null 2>&1 || fail "cosign is required for --cosign-identity verification"
+else
   while IFS= read -r ref; do
     cosign verify \
       --certificate-identity-regexp "$COSIGN_IDENTITY" \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
       "$ref" >/dev/null 2>&1 \
       || fail "keyless cosign signature verification failed for ${ref}"
+    cosign verify-attestation --type spdxjson \
+      --certificate-identity-regexp "$COSIGN_IDENTITY" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$ref" >/dev/null 2>&1 \
+      || fail "authenticated SPDX SBOM attestation verification failed for ${ref}"
+    cosign verify-attestation --type slsaprovenance1 \
+      --certificate-identity-regexp "$COSIGN_IDENTITY" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      "$ref" >/dev/null 2>&1 \
+      || fail "authenticated SLSA provenance attestation verification failed for ${ref}"
   done < <(jq -r '.images[].ref' "$MANIFEST")
+
+  [[ -f "${CHECKSUMS_FILE}.sigstore.json" ]] \
+    || fail "published candidate must include ${CHECKSUMS_FILE}.sigstore.json"
+  cosign verify-blob \
+    --bundle "${CHECKSUMS_FILE}.sigstore.json" \
+    --certificate-identity-regexp "$COSIGN_IDENTITY" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    "$CHECKSUMS_FILE" >/dev/null 2>&1 \
+    || fail "keyless cosign signature verification failed for ${CHECKSUMS_FILE}"
 fi
 
 # 7. Optional consumer smoke test: install the verified bundle into a fresh
