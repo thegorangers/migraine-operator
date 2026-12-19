@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
@@ -36,7 +35,7 @@ func archiveOfAge(release *migrav1.MigraineRelease, name, hash string, age time.
 func TestEvictCatalogues_TTLDropsArchivesPastTheirAge(t *testing.T) {
 	release := newTestRelease()
 	release.Name = "svc"
-	release.Spec.CatalogueTTLSeconds = ptr.To(int64(3600))
+	release.Spec.CatalogueTTLSeconds = new(int64(3600))
 	release.Status.MigrationsHash = "current"
 
 	old := archiveOfAge(release, "arch-old", "older", 3*time.Hour)
@@ -57,7 +56,7 @@ func TestEvictCatalogues_TTLDropsArchivesPastTheirAge(t *testing.T) {
 func TestEvictCatalogues_TTLNeverDropsTheAppliedCatalogue(t *testing.T) {
 	release := newTestRelease()
 	release.Name = "svc"
-	release.Spec.CatalogueTTLSeconds = ptr.To(int64(60))
+	release.Spec.CatalogueTTLSeconds = new(int64(60))
 	release.Status.MigrationsHash = "applied"
 
 	applied := archiveOfAge(release, "arch-applied", "applied", 30*24*time.Hour)
@@ -91,8 +90,8 @@ func TestEvictCatalogues_NoTTLByDefault(t *testing.T) {
 func TestEvictCatalogues_CountLimitStillAppliesWithinTheTTL(t *testing.T) {
 	release := newTestRelease()
 	release.Name = "svc"
-	release.Spec.HistoryLimit = ptr.To(int32(1))
-	release.Spec.CatalogueTTLSeconds = ptr.To(int64(24 * 3600))
+	release.Spec.HistoryLimit = new(int32(1))
+	release.Spec.CatalogueTTLSeconds = new(int64(24 * 3600))
 	release.Status.MigrationsHash = "applied"
 
 	r, cl := newReconciler(release,

@@ -12,7 +12,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
@@ -61,7 +60,7 @@ func TestReconcile_ConfigMapSourceSnapshotIsImmutableAndMounted(t *testing.T) {
 	release.Spec.Source = migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"}}
 	// Per-attempt snapshots are a correctness boundary, not history retention:
 	// historyLimit=0 disables history archives but must NOT disable snapshots.
-	release.Spec.HistoryLimit = ptr.To(int32(0))
+	release.Spec.HistoryLimit = new(int32(0))
 
 	r, cl := newReconciler(release, source)
 	ctx := context.Background()

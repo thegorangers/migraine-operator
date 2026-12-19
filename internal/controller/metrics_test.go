@@ -12,7 +12,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
@@ -90,7 +89,7 @@ func TestReconcile_CompletedMigrationClearsElapsedSeconds(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{
@@ -134,7 +133,7 @@ func TestReconcile_FailedMigrationIsCounted(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{

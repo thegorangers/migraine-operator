@@ -11,7 +11,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 )
 
 func TestObservedAttempt_PrefersImmutableSnapshot(t *testing.T) {
@@ -125,7 +124,7 @@ func TestFinalizer_HoldsDeletionForAttemptJobWhenLegacyJobNameDiffers(t *testing
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 	}

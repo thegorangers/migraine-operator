@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -88,7 +87,7 @@ func TestReconcile_DeletionBlockedWhileMigrationRunning(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 			UID: types.UID("uid-inflight"),
 		},
@@ -137,7 +136,7 @@ func TestReconcile_DeletionProceedsWhenJobComplete(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 			UID: types.UID("uid-done"),
 		},
@@ -226,7 +225,7 @@ func TestDeletionHoldDependsOnActiveOwnedJobNotPhase(t *testing.T) {
 						Kind:       "MigraineRelease",
 						Name:       release.Name,
 						UID:        tc.ownerID,
-						Controller: ptr.To(true),
+						Controller: new(true),
 					}},
 				},
 			}
@@ -270,7 +269,7 @@ func TestReconcile_ForceAnnotationReleasesStuckMigration(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 			UID: types.UID("uid-wedged"),
 		},
@@ -306,7 +305,7 @@ func TestReconcile_ForceAnnotationFailsClosedOnJunkValue(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 			UID: types.UID("uid-inflight"),
 		},

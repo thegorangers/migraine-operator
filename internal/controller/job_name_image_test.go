@@ -12,7 +12,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 )
 
 // The Job name decides whether the controller creates a run or adopts the one
@@ -106,7 +105,7 @@ func ownedJobForRelease(release *migrav1.MigraineRelease, fingerprint string) *b
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 	}
@@ -144,7 +143,7 @@ func TestControllerOwnedByRelease_AcceptsServedOwnerVersions(t *testing.T) {
 						Kind:       tc.kind,
 						Name:       release.Name,
 						UID:        tc.uid,
-						Controller: ptr.To(tc.controls),
+						Controller: new(tc.controls),
 					}},
 				},
 			}

@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	v1 "github.com/thegorangers/migraine-operator/api/v1"
 	v1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
@@ -172,8 +171,8 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 				"registry-cred-1",
 				"registry-cred-2",
 			},
-			HistoryLimit:               ptr.To(int32(5)),
-			JobTTLSecondsAfterFinished: ptr.To(int32(7200)),
+			HistoryLimit:               new(int32(5)),
+			JobTTLSecondsAfterFinished: new(int32(7200)),
 			JobResources: &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("100m"),
@@ -183,8 +182,8 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("256Mi"),
 				},
 			},
-			JobActiveDeadlineSeconds: ptr.To(int64(600)),
-			CatalogueTTLSeconds:      ptr.To(int64(86400)),
+			JobActiveDeadlineSeconds: new(int64(600)),
+			CatalogueTTLSeconds:      new(int64(86400)),
 		},
 		Status: v1alpha1.MigraineReleaseStatus{
 			Phase:              v1alpha1.PhaseFailed,
@@ -216,8 +215,8 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			Tag:                        "v2.3.4",
 			Source:                     v1alpha1.SourceSpec{ConfigMapRef: &v1alpha1.ConfigMapRef{Name: "sql"}},
 			DSN:                        v1alpha1.DSNSpec{SecretRef: v1alpha1.SecretKeyRef{Name: "db", Key: "dsn"}},
-			HistoryLimit:               ptr.To(int32(0)),
-			JobTTLSecondsAfterFinished: ptr.To(int32(0)),
+			HistoryLimit:               new(int32(0)),
+			JobTTLSecondsAfterFinished: new(int32(0)),
 		},
 		Status: v1alpha1.MigraineReleaseStatus{
 			Phase:        v1alpha1.PhaseApplied,
@@ -241,7 +240,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 			DSN:           v1.DSNSpec{SecretRef: v1.SecretKeyRef(src.Spec.DSN.SecretRef)},
 		}
 		if src.Spec.HistoryLimit != nil {
-			spec.HistoryLimit = ptr.To(*src.Spec.HistoryLimit)
+			spec.HistoryLimit = new(*src.Spec.HistoryLimit)
 		}
 		if src.Spec.TagFrom != nil {
 			spec.TagFrom = &v1.TagFrom{ConfigMapKeyRef: v1.ConfigMapKeyRef(src.Spec.TagFrom.ConfigMapKeyRef)}

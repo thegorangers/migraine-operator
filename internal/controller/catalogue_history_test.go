@@ -13,7 +13,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/stretchr/testify/assert"
@@ -409,7 +408,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 					Kind:       "MigraineRelease",
 					Name:       "svc",
 					UID:        "uid-foreign",
-					Controller: ptr.To(true),
+					Controller: new(true),
 				}},
 			},
 			Data: map[string]string{migrationsTarKey: realMigrationsPayload(t)},
@@ -434,7 +433,7 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 					Kind:       "MigraineRelease",
 					Name:       "svc",
 					UID:        release.UID,
-					Controller: ptr.To(true),
+					Controller: new(true),
 				}},
 			},
 			Data: map[string]string{migrationsTarKey: "dGFtcGVyZWQ="},
@@ -485,7 +484,7 @@ func TestReconcile_InvalidArchiveBlocksJobCreation(t *testing.T) {
 func TestEvictOldCatalogues_ComparesFullHashAnnotation(t *testing.T) {
 	release := newTestRelease()
 	release.Name = "svc"
-	release.Spec.HistoryLimit = ptr.To(int32(0))
+	release.Spec.HistoryLimit = new(int32(0))
 	prefix := strings.Repeat("a", 63)
 	hashA := "sha256:" + prefix + "0"
 	hashB := "sha256:" + prefix + "1"
@@ -511,7 +510,7 @@ func TestEvictOldCatalogues_ComparesFullHashAnnotation(t *testing.T) {
 func TestEvictOldCatalogues_LegacyTruncatedHashKeepsLastSuccessfulArchive(t *testing.T) {
 	release := newTestRelease()
 	release.Name = "svc"
-	release.Spec.HistoryLimit = ptr.To(int32(0))
+	release.Spec.HistoryLimit = new(int32(0))
 	// Hash recorded by an operator before full SHA-256 hashing: 17 hex chars.
 	legacyHash := realMigrationsHash(t)
 	release.Status.MigrationsHash = legacyHash

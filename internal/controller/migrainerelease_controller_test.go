@@ -19,7 +19,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -102,7 +101,7 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 	}
@@ -1599,7 +1598,7 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{
@@ -1669,7 +1668,7 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{
@@ -1799,7 +1798,7 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{
@@ -1871,7 +1870,7 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 				Kind:       "MigraineRelease",
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Status: batchv1.JobStatus{

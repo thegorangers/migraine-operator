@@ -14,7 +14,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/utils/ptr"
 )
 
 // migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash, deployId).
@@ -187,9 +186,9 @@ const (
 // containers write to the EmptyDir volumes through fsGroup.
 func migrationPodSecurityContext() *corev1.PodSecurityContext {
 	return &corev1.PodSecurityContext{
-		RunAsNonRoot:   ptr.To(true),
-		RunAsUser:      ptr.To(migrationRunAsUser),
-		FSGroup:        ptr.To(migrationFSGroup),
+		RunAsNonRoot:   new(true),
+		RunAsUser:      new(migrationRunAsUser),
+		FSGroup:        new(migrationFSGroup),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 }
@@ -199,11 +198,11 @@ func migrationPodSecurityContext() *corev1.PodSecurityContext {
 // filesystem. Only the EmptyDir catalogue/history volumes are writable.
 func migrationContainerSecurityContext() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
+		AllowPrivilegeEscalation: new(false),
 		Capabilities: &corev1.Capabilities{
 			Drop: []corev1.Capability{"ALL"},
 		},
-		ReadOnlyRootFilesystem: ptr.To(true),
+		ReadOnlyRootFilesystem: new(true),
 	}
 }
 
@@ -382,7 +381,7 @@ func buildMigrationJob(
 						// rather than a failure — and the archive is
 						// legitimately absent on a first deploy, with history
 						// disabled, or after eviction.
-						Optional: ptr.To(true),
+						Optional: new(true),
 					},
 				},
 			},
@@ -433,7 +432,7 @@ func buildMigrationJob(
 				Kind:       releaseKind,
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Spec: batchv1.JobSpec{
@@ -452,7 +451,7 @@ func buildMigrationJob(
 					// from a Secret-backed env var and the catalogue from volumes.
 					// Leave ServiceAccountName empty (default) and never mount a
 					// ServiceAccount token, even if a namespace sets one up.
-					AutomountServiceAccountToken: ptr.To(false),
+					AutomountServiceAccountToken: new(false),
 					InitContainers:               initContainers,
 					Containers: []corev1.Container{{
 						Name:            "migraine",

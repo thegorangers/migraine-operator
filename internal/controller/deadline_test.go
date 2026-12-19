@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
@@ -22,7 +21,7 @@ import (
 // Job this operator created. Wiring the spec field is what makes it live.
 func TestBuildMigrationJob_WritesActiveDeadlineSeconds(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.JobActiveDeadlineSeconds = ptr.To(int64(1800))
+	release.Spec.JobActiveDeadlineSeconds = new(int64(1800))
 
 	job := buildMigrationJob(release, "", "test-job", "")
 
@@ -162,7 +161,7 @@ func TestClassifyRunningJob_DeadlineBeatsRunningLong(t *testing.T) {
 	start := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: release.Namespace},
-		Spec:       batchv1.JobSpec{ActiveDeadlineSeconds: ptr.To(int64(60))},
+		Spec:       batchv1.JobSpec{ActiveDeadlineSeconds: new(int64(60))},
 		Status:     batchv1.JobStatus{StartTime: &start},
 	}
 

@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
 	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 	v1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
@@ -69,8 +68,8 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 			MigraineImage:              "ghcr.io/thegorangers/migraine:v1.6.0",
 			DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef{Name: "db-dsn", Key: "url"}},
 			ImagePullSecrets:           []string{"pull-1", "pull-2"},
-			HistoryLimit:               ptr.To(int32(7)),
-			JobTTLSecondsAfterFinished: ptr.To(int32(3600)),
+			HistoryLimit:               new(int32(7)),
+			JobTTLSecondsAfterFinished: new(int32(3600)),
 			JobResources: &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("200m"),
@@ -80,8 +79,8 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 					corev1.ResourceMemory: resource.MustParse("512Mi"),
 				},
 			},
-			JobActiveDeadlineSeconds: ptr.To(int64(900)),
-			CatalogueTTLSeconds:      ptr.To(int64(172800)),
+			JobActiveDeadlineSeconds: new(int64(900)),
+			CatalogueTTLSeconds:      new(int64(172800)),
 		},
 		Status: v1beta1.MigraineReleaseStatus{
 			Phase:              v1beta1.PhaseRunning,
@@ -119,8 +118,8 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 			TagFrom:                    &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "tags", Key: "current"}},
 			Source:                     v1beta1.SourceSpec{ConfigMapRef: &v1beta1.ConfigMapRef{Name: "sql"}},
 			DSN:                        v1beta1.DSNSpec{SecretRef: v1beta1.SecretKeyRef{Name: "db", Key: "dsn"}},
-			HistoryLimit:               ptr.To(int32(0)),
-			JobTTLSecondsAfterFinished: ptr.To(int32(0)),
+			HistoryLimit:               new(int32(0)),
+			JobTTLSecondsAfterFinished: new(int32(0)),
 		},
 		Status: v1beta1.MigraineReleaseStatus{
 			Phase:      v1beta1.PhaseFailed,
@@ -222,13 +221,13 @@ func TestConvert_V1Alpha1_V1_V1Beta1_CrossSpokeRoundTrip(t *testing.T) {
 			MigraineImage:              "ghcr.io/thegorangers/migraine:v1.6.0",
 			DSN:                        v1alpha1.DSNSpec{SecretRef: v1alpha1.SecretKeyRef{Name: "alpha-db", Key: "url"}},
 			ImagePullSecrets:           []string{"alpha-pull"},
-			HistoryLimit:               ptr.To(int32(4)),
-			JobTTLSecondsAfterFinished: ptr.To(int32(1800)),
+			HistoryLimit:               new(int32(4)),
+			JobTTLSecondsAfterFinished: new(int32(1800)),
 			JobResources: &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")},
 			},
-			JobActiveDeadlineSeconds: ptr.To(int64(300)),
-			CatalogueTTLSeconds:      ptr.To(int64(3600)),
+			JobActiveDeadlineSeconds: new(int64(300)),
+			CatalogueTTLSeconds:      new(int64(3600)),
 		},
 		Status: v1alpha1.MigraineReleaseStatus{
 			Phase:              v1alpha1.PhaseFailed,
