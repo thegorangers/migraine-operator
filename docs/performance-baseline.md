@@ -89,11 +89,11 @@ go test -tags=integration -run '^$' -bench BenchmarkApplyLargeCatalogue -benchti
 
 `TestApplyLargeCataloguePreservesOrderAndCompleteness` resets the `public`
 schema (`DROP SCHEMA public CASCADE; CREATE SCHEMA public`) before every
-size so 100, 500 and 1000 are isolated **cold** applies rather than mixing a
-cold 100 with incremental 500/1000 runs. Cold testcontainers runs on the pinned
-host measured 160.8 ms (100), 2475.4 ms (500) and 9161.6 ms (1000); the
-schema-reset `BenchmarkApplyLargeCatalogue` (~195 ms / ~3.4 s / ~8.3 s per
-iteration) is consistent with those cold numbers.
+size so 100, 500 and 1000 are isolated **fresh-schema** applies rather than
+mixing a fresh-schema 100 with incremental 500/1000 runs. Fresh-schema
+testcontainers runs on the pinned host measured 160.8 ms (100), 2475.4 ms (500)
+and 9161.6 ms (1000); the schema-reset `BenchmarkApplyLargeCatalogue`
+(~195 ms / ~3.4 s / ~8.3 s per iteration) is consistent with those numbers.
 
 `TestApplyAdvisoryLockWaitCompletesWithoutKill` holds the session advisory lock
 `7392040847`, confirms a second `apply` is queued on the ungranted lock row in
