@@ -82,6 +82,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `latest` only when the version has no hyphen, and the GitHub Release is
   marked `prerelease` for hyphenated tags, so an RC never becomes the default
   install.
+- **Release bundle pins the exact single-`@` operator image reference.** The
+  `release` job exports the full `ko` stdout reference (`repo@sha256:<index-digest>`)
+  as `operator_image_ref` / `OPERATOR_IMAGE_REF`, and `release-bundle` plus
+  `make release-dry-run` render through `hack/render-release-bundle.sh`
+  (`make build-installer IMG="$OPERATOR_IMAGE_REF"`) instead of prepending the
+  repository a second time. Doubled prefixes and bare digests are rejected.
 
 ## [v1.6.0] - 2026-09-04
 

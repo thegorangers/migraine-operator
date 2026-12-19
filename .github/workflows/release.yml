@@ -157,7 +157,7 @@ jobs:
     needs: [test, verify-candidate]
     runs-on: ubuntu-latest
     outputs:
-      operator_digest: ${{ steps.ko.outputs.digest }}
+      operator_image_ref: ${{ steps.ko.outputs.image_ref }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -215,16 +215,20 @@ jobs:
             --image-label="org.opencontainers.image.version=${VERSION}" \
             --image-label="org.opencontainers.image.revision=${GIT_SHA}" \
             > image-ref.txt
-          DIGEST=$(cat image-ref.txt)
-          echo "Resolved image index digest: ${DIGEST}"
-          case "${DIGEST}" in
-            *@sha256:*) ;;
-            *) echo "::error::ko did not return a digest ref: ${DIGEST}"; exit 1 ;;
+          IMAGE_REF=$(cat image-ref.txt)
+          echo "Resolved image reference: ${IMAGE_REF}"
+          case "${IMAGE_REF}" in
+            *@*@*) echo "::error::ko returned multiple '@' separators: ${IMAGE_REF}"; exit 1 ;;
+            ghcr.io/thegorangers/migraine-operator@sha256:*|ghcr.io/thegorangers/migraine-operator:*@sha256:*) ;;
+            *) echo "::error::ko did not return a full digest-pinned operator image ref: ${IMAGE_REF}"; exit 1 ;;
           esac
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          # Export the full ko stdout ref (repo@sha256:...) across jobs; only
+          # bare-digest consumers such as subject-digest strip the repository.
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "digest=${IMAGE_REF##*@}" >> "$GITHUB_OUTPUT"
 
       - name: Sign image (keyless)
-        run: cosign sign --yes "${{ steps.ko.outputs.digest }}"
+        run: cosign sign --yes "${{ steps.ko.outputs.image_ref }}"
 
       - name: Attest build provenance (operator)
         uses: actions/attest-build-provenance@v4
@@ -236,7 +240,7 @@ jobs:
       - name: Generate SBOM
         uses: anchore/sbom-action@v0
         with:
-          image: ${{ steps.ko.outputs.digest }}
+          image: ${{ steps.ko.outputs.image_ref }}
           format: spdx-json
           output-file: sbom-operator.spdx.json
           upload-artifact: false
@@ -247,7 +251,7 @@ jobs:
           cosign attest --yes \
             --type spdxjson \
             --predicate sbom-operator.spdx.json \
-            "${{ steps.ko.outputs.digest }}"
+            "${{ steps.ko.outputs.image_ref }}"
 
       - name: Build and push migrainectl image
         id: ko-migrainectl
@@ -277,16 +281,18 @@ jobs:
             --image-label="org.opencontainers.image.version=${VERSION}" \
             --image-label="org.opencontainers.image.revision=${GIT_SHA}" \
             > migrainectl-image-ref.txt
-          DIGEST=$(cat migrainectl-image-ref.txt)
-          echo "Resolved migrainectl image index digest: ${DIGEST}"
-          case "${DIGEST}" in
-            *@sha256:*) ;;
-            *) echo "::error::ko did not return a digest ref: ${DIGEST}"; exit 1 ;;
+          IMAGE_REF=$(cat migrainectl-image-ref.txt)
+          echo "Resolved migrainectl image reference: ${IMAGE_REF}"
+          case "${IMAGE_REF}" in
+            *@*@*) echo "::error::ko returned multiple '@' separators: ${IMAGE_REF}"; exit 1 ;;
+            ghcr.io/thegorangers/migrainectl@sha256:*|ghcr.io/thegorangers/migrainectl:*@sha256:*) ;;
+            *) echo "::error::ko did not return a full digest-pinned migrainectl image ref: ${IMAGE_REF}"; exit 1 ;;
           esac
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          echo "digest=${IMAGE_REF##*@}" >> "$GITHUB_OUTPUT"
 
       - name: Sign migrainectl image (keyless)
-        run: cosign sign --yes "${{ steps.ko-migrainectl.outputs.digest }}"
+        run: cosign sign --yes "${{ steps.ko-migrainectl.outputs.image_ref }}"
 
       - name: Attest build provenance (migrainectl)
         uses: actions/attest-build-provenance@v4
@@ -298,7 +304,7 @@ jobs:
       - name: Generate migrainectl SBOM
         uses: anchore/sbom-action@v0
         with:
-          image: ${{ steps.ko-migrainectl.outputs.digest }}
+          image: ${{ steps.ko-migrainectl.outputs.image_ref }}
           format: spdx-json
           output-file: sbom-migrainectl.spdx.json
           upload-artifact: false
@@ -309,7 +315,7 @@ jobs:
           cosign attest --yes \
             --type spdxjson \
             --predicate sbom-migrainectl.spdx.json \
-            "${{ steps.ko-migrainectl.outputs.digest }}"
+            "${{ steps.ko-migrainectl.outputs.image_ref }}"
 
       - name: Attach image SBOMs to GitHub release
         uses: softprops/action-gh-release@v3
@@ -338,14 +344,8 @@ jobs:
 
       - name: Render digest-pinned install.yaml
         env:
-          OPERATOR_DIGEST: ${{ needs.release.outputs.operator_digest }}
-        run: |
-          IMG="ghcr.io/thegorangers/migraine-operator@${OPERATOR_DIGEST}"
-          make build-installer IMG="$IMG"
-          grep -qF "image: $IMG" dist/install.yaml || {
-            echo "::error::install.yaml did not pin the published operator digest $IMG"
-            exit 1
-          }
+          OPERATOR_IMAGE_REF: ${{ needs.release.outputs.operator_image_ref }}
+        run: ./hack/render-release-bundle.sh "$OPERATOR_IMAGE_REF" dist/install.yaml
 
       - name: Attach install.yaml to GitHub release
         uses: softprops/action-gh-release@v3

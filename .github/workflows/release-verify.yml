@@ -155,6 +155,6 @@ jobs:
           sha256sum --strict --ignore-missing --check checksums.txt
           grep -E '  (install\.yaml|migrainectl_[^/]*_linux_amd64\.tar\.gz)$' checksums.txt \
             | sha256sum --strict --check -
-          grep -qF 'ghcr.io/thegorangers/migraine-operator@sha256:' install.yaml \
+          grep -qE 'ghcr\.io/thegorangers/migraine-operator(:[^[:space:]@]+)?@sha256:[0-9a-f]{64}' install.yaml \
             || { echo "::error::install.yaml does not pin the operator image by digest"; exit 1; }
           echo "Verified signed checksums and digest-pinned install.yaml for ${GIT_TAG}"

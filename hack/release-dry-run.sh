@@ -83,11 +83,11 @@ build_image() {
 OP_REF=$(build_image "$REPO_IMAGE" ./cmd/ operator.tar sbom-operator.spdx.json provenance-operator.json "$OUT_DIR/operator-ref.txt")
 CTL_REF=$(build_image "$CTL_IMAGE" ./cmd/migrainectl migrainectl.tar sbom-migrainectl.spdx.json provenance-migrainectl.json "$OUT_DIR/migrainectl-ref.txt")
 
-# Render the install bundle from the clean source archive against the exact
-# operator digest rather than a mutable tag (leaves the working tree untouched).
+# Render the install bundle from the clean source archive through the same
+# full-ref contract and `make build-installer IMG="$OP_REF"` path used by the
+# release-bundle CI job (leaves the working tree untouched).
 make kustomize
-(cd "$OUT_DIR/src/config/manager" && "$REPO_ROOT/bin/kustomize" edit set image controller="$OP_REF")
-"$REPO_ROOT/bin/kustomize" build "$OUT_DIR/src/config/default" > "$OUT_DIR/dist/install.yaml"
+BUILD_DIR="$OUT_DIR/src" "$REPO_ROOT/hack/render-release-bundle.sh" "$OP_REF" "$OUT_DIR/dist/install.yaml"
 
 # Build the actual migrainectl release archives for the selected targets.
 for target in $DRY_RUN_TARGETS; do

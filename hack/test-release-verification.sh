@@ -186,4 +186,77 @@ grep -qE '^  release-bundle:' "$WF_RELEASE" \
 grep -qF 'install.yaml' "$WF_RELEASE" \
   || { echo "FAIL: release.yml must attach install.yaml to the GitHub release" >&2; exit 1; }
 printf 'PASS: post-release workflow verifies signatures, SBOM + SLSA attestations, and release bundle\n'
+
+# Cross-job OPERATOR_IMAGE_REF handoff: ko prints the FULL digest-pinned
+# reference (repo@sha256:<64 hex>) on stdout. release-bundle must pass that
+# exact value to `make build-installer IMG="$OPERATOR_IMAGE_REF"` with no
+# repository/@ reconstruction, render the exact pinned image in install.yaml,
+# and reject the historical doubled-prefix handoff.
+RENDER_SCRIPT="$REPO_ROOT/hack/render-release-bundle.sh"
+[[ -x "$RENDER_SCRIPT" ]] \
+  || { echo "FAIL: hack/render-release-bundle.sh is required for the release-bundle handoff" >&2; exit 1; }
+make -C "$REPO_ROOT" kustomize controller-gen >/dev/null
+
+HANDOFF_SRC="$TMP_ROOT/handoff-src"
+mkdir -p "$HANDOFF_SRC"
+tar --exclude=./.git --exclude=./bin --exclude=./.superpowers --exclude=./dist -cf - . \
+  | tar -xf - -C "$HANDOFF_SRC"
+
+at_count=$(tr -cd '@' <<<"$IMAGE_REF" | wc -c)
+[[ "$at_count" -eq 1 ]] || { echo "FAIL: simulated ko output must carry exactly one @: $IMAGE_REF" >&2; exit 1; }
+
+BUILD_DIR="$HANDOFF_SRC" LOCALBIN="$REPO_ROOT/bin" \
+  "$RENDER_SCRIPT" "$IMAGE_REF" "$TMP_ROOT/handoff-install.yaml" >/dev/null \
+  || { echo "FAIL: full ko image ref was rejected on render" >&2; exit 1; }
+grep -qxF "        image: ${IMAGE_REF}" "$TMP_ROOT/handoff-install.yaml" \
+  || { echo "FAIL: rendered install.yaml does not pin the exact operator image $IMAGE_REF" >&2; exit 1; }
+if grep -qF 'ghcr.io/thegorangers/migraine-operator@ghcr.io/' "$TMP_ROOT/handoff-install.yaml"; then
+  echo "FAIL: rendered install.yaml contains a doubled operator repository prefix" >&2
+  exit 1
+fi
+printf 'PASS: cross-job full image ref renders single-@ digest-pinned install.yaml\n'
+
+# Single-tag / --push=false ko builds print repo:<tag>@sha256:<digest>; that
+# full ko stdout ref must also pass through unchanged with exactly one @.
+TAGGED_IMAGE_REF="ghcr.io/thegorangers/migraine-operator:2.0.0-rc.1@sha256:${DIGEST}"
+[[ "$(tr -cd '@' <<<"$TAGGED_IMAGE_REF" | wc -c)" -eq 1 ]] \
+  || { echo "FAIL: tagged ko output must carry exactly one @: $TAGGED_IMAGE_REF" >&2; exit 1; }
+BUILD_DIR="$HANDOFF_SRC" LOCALBIN="$REPO_ROOT/bin" \
+  "$RENDER_SCRIPT" "$TAGGED_IMAGE_REF" "$TMP_ROOT/tagged-install.yaml" >/dev/null \
+  || { echo "FAIL: tagged full ko image ref was rejected on render" >&2; exit 1; }
+grep -qxF "        image: ${TAGGED_IMAGE_REF}" "$TMP_ROOT/tagged-install.yaml" \
+  || { echo "FAIL: rendered install.yaml does not pin $TAGGED_IMAGE_REF" >&2; exit 1; }
+printf 'PASS: tagged full ko image ref renders single-@ digest-pinned install.yaml\n'
+
+DOUBLED_REF="ghcr.io/thegorangers/migraine-operator@${IMAGE_REF}"
+out=$(BUILD_DIR="$HANDOFF_SRC" LOCALBIN="$REPO_ROOT/bin" \
+  "$RENDER_SCRIPT" "$DOUBLED_REF" "$TMP_ROOT/doubled-install.yaml" 2>&1) && {
+  echo "FAIL: doubled-prefix image ref was accepted: $out" >&2; exit 1;
+} || true
+grep -q "exactly one '@'" <<<"$out" \
+  || { echo "FAIL: doubled-prefix rejection missing diagnostic: $out" >&2; exit 1; }
+printf 'PASS: doubled-prefix OPERATOR_IMAGE_REF rejected (%s)\n' "exactly one '@'"
+
+out=$(BUILD_DIR="$HANDOFF_SRC" LOCALBIN="$REPO_ROOT/bin" \
+  "$RENDER_SCRIPT" "sha256:${DIGEST}" "$TMP_ROOT/bare-digest-install.yaml" 2>&1) && {
+  echo "FAIL: bare digest without repository was accepted: $out" >&2; exit 1;
+} || true
+grep -q "exactly one '@'" <<<"$out" \
+  || { echo "FAIL: bare-digest rejection missing diagnostic: $out" >&2; exit 1; }
+printf 'PASS: bare digest OPERATOR_IMAGE_REF rejected\n'
+
+grep -qF 'operator_image_ref: ${{ steps.ko.outputs.image_ref }}' "$WF_RELEASE" \
+  || { echo "FAIL: release.yml release job must export full ko output as operator_image_ref" >&2; exit 1; }
+grep -qF 'OPERATOR_IMAGE_REF: ${{ needs.release.outputs.operator_image_ref }}' "$WF_RELEASE" \
+  || { echo "FAIL: release.yml release-bundle must consume needs.release.outputs.operator_image_ref" >&2; exit 1; }
+if grep -qF 'ghcr.io/thegorangers/migraine-operator@${OPERATOR_' "$WF_RELEASE"; then
+  echo "FAIL: release.yml still reconstructs the operator image with a repository/@ prefix" >&2
+  exit 1
+fi
+grep -qF 'make build-installer IMG="$IMAGE_REF"' "$RENDER_SCRIPT" \
+  || { echo "FAIL: render-release-bundle.sh must pass the full ref directly to make build-installer" >&2; exit 1; }
+grep -qF 'hack/render-release-bundle.sh' "$REPO_ROOT/hack/release-dry-run.sh" \
+  || { echo "FAIL: release-dry-run.sh must exercise the release-bundle render contract" >&2; exit 1; }
+printf 'PASS: release.yml and release-dry-run.sh wired to the shared full-ref bundle contract\n'
+
 printf 'All release-verification self-tests passed.\n'
