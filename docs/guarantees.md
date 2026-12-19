@@ -249,7 +249,8 @@ tracking-schema upgrade. Admission bridging, semantic Job-spec adoption, and
 fail-closed `deployIdFrom` regressions are covered by `make test`.
 Repository secret hygiene is gated separately by `make scan-secrets` and
 `make test-gitleaks` (pinned Gitleaks `v8.30.1` over `--all` history and the
-tracked working tree, with redacted JSON/SARIF reports and negative fixtures).
+staged Git index blobs plus non-ignored untracked files, with redacted
+JSON/SARIF reports and negative fixtures).
 
 | ID | Contract | Limitations | Owner | Test command | Test name | Docs | Status |
 |---|---|---|---|---|---|---|---|

@@ -92,8 +92,9 @@ for CA-bundle injection remain. See
 
 - **Secret scanning:** Gitleaks `v8.30.1` (installed with pinned SHA-256
   checksum verification, without the licensed Gitleaks Action) scans the full
-  Git history (`--all`, `fetch-depth: 0`) and the tracked working tree on every
-  pull request and push to `main`, and before a release candidate is built.
+  Git history (`--all`, `fetch-depth: 0`) and the exact staged Git index blobs
+  (plus non-ignored untracked files) on every pull request and push to `main`,
+  and before a release candidate is built.
   Reports are uploaded as redacted (`--redact=100`) JSON and SARIF artifacts;
   any finding fails the job. Run locally with `make scan-secrets` and verify
   detection with `make test-gitleaks`.

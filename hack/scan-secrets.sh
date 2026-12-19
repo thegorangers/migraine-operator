@@ -3,9 +3,10 @@
 #
 # Scans:
 #   1. Full Git history across all refs (--log-opts="--all" by default).
-#   2. The current tree of tracked + staged + non-ignored untracked files
-#      (materialized into a temp dir so gitignored scratch keys/logs under
-#      .superpowers/sdd are never scanned or published in reports).
+#   2. The current index (exact staged blobs via `git checkout-index`) plus
+#      non-ignored untracked files (materialized into a temp dir so staged
+#      content differing from the worktree is scanned as it would be committed,
+#      and gitignored scratch keys/logs under .superpowers/sdd are excluded).
 #
 # All output and reports use --redact=100. JSON and SARIF reports are written
 # to bin/gitleaks-reports/ (gitignored) by default.
@@ -42,17 +43,23 @@ REPORT_DIR=$(cd "$REPORT_DIR" && pwd)
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/migraine-gitleaks.XXXXXX")
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Materialize tracked + staged + non-ignored untracked files without following
-# symlinks into gitignored directories or outside the repository.
+# Materialize the exact Git index blobs (not worktree copies): if a secret is
+# staged and then removed or modified only in the worktree, or deleted from the
+# worktree without `git rm --cached`, the staged blob is still what would be
+# committed and must fail the scan.
 mkdir -p "$TMP_DIR/tree"
-git ls-files --cached --others --exclude-standard -z \
+git checkout-index --all --force --prefix="$TMP_DIR/tree/"
+
+# Also scan non-ignored untracked files that have not been staged yet. The
+# index and --others sets are disjoint, so this never overwrites staged blobs.
+git ls-files --others --exclude-standard -z \
   | while IFS= read -r -d '' file; do
-      # Skip unstaged deletions that remain in the index; keep regular files
-      # and symlinks (gitleaks dir does not follow symlinks).
+      # Skip untracked files that vanished mid-scan; gitleaks dir does not
+      # follow symlinks into gitignored directories or outside the repo.
       if [[ -f "$file" || -L "$file" ]]; then printf '%s\0' "$file"; fi
-    done > "$TMP_DIR/filelist"
-if [[ -s "$TMP_DIR/filelist" ]]; then
-  tar --null --no-recursion -T "$TMP_DIR/filelist" -cf - \
+    done > "$TMP_DIR/untracked"
+if [[ -s "$TMP_DIR/untracked" ]]; then
+  tar --null --no-recursion -T "$TMP_DIR/untracked" -cf - \
     | tar -xf - -C "$TMP_DIR/tree"
 fi
 

@@ -82,8 +82,46 @@ set -e
 if grep -qF 'MIItestdummykeymaterial0123456789abcdef' "$REPORTS/tree.json" "$REPORTS/tree.sarif"; then
   fail "raw dummy private key material leaked into tree report"
 fi
+git -C "$FIXTURE" reset -q -- dummy.key
+rm -f "$FIXTURE/dummy.key"
 
-# 5. Static workflow contract: full history, official CLI only (no Gitleaks
+# 5. Staged secret then cleaned ONLY in the worktree: the index blob still
+#    contains the token and must be scanned, not the clean worktree copy.
+STAGED_PAT="${TOKEN_PREFIX}""B8e4L1m6N3p9""Q2r5S8t1U4v7""W0x3Y6z9A2b5""C7d4E1"
+printf 'token=%s\n' "$STAGED_PAT" > "$FIXTURE/staged-clean.txt"
+git -C "$FIXTURE" add staged-clean.txt
+printf 'token=cleaned-in-worktree-only\n' > "$FIXTURE/staged-clean.txt"
+set +e
+index_out=$(cd "$FIXTURE" && "$SCANNER" --log-opts="HEAD" --report-dir "$REPORTS" 2>&1)
+index_rc=$?
+set -e
+(( index_rc == 1 )) || fail "staged secret cleaned only in worktree was not rejected (exit $index_rc): $index_out"
+[[ "$index_out" != *"$STAGED_PAT"* ]] || fail "raw staged dummy PAT leaked to stdout/stderr"
+if grep -qF "$STAGED_PAT" "$REPORTS/tree.json" "$REPORTS/tree.sarif"; then
+  fail "raw staged dummy PAT leaked into tree report"
+fi
+grep -q 'REDACTED' "$REPORTS/tree.json" || fail "staged-divergence tree.json was not redacted"
+git -C "$FIXTURE" reset -q -- staged-clean.txt
+rm -f "$FIXTURE/staged-clean.txt"
+
+# 6. Staged secret then deleted ONLY from the worktree (unstaged deletion):
+#    the staged blob remains in the index and must still fail the scan.
+STAGED_SLACK="xoxb-987654321098-""9876543210987-""ZyXwVuTs""RqPoNmLk""JiHgFeDc"
+printf 'slack_token = %s\n' "$STAGED_SLACK" > "$FIXTURE/staged-deleted.txt"
+git -C "$FIXTURE" add staged-deleted.txt
+rm -f "$FIXTURE/staged-deleted.txt"
+set +e
+deleted_out=$(cd "$FIXTURE" && "$SCANNER" --log-opts="HEAD" --report-dir "$REPORTS" 2>&1)
+deleted_rc=$?
+set -e
+(( deleted_rc == 1 )) || fail "unstaged deletion of staged secret was not rejected (exit $deleted_rc): $deleted_out"
+[[ "$deleted_out" != *"$STAGED_SLACK"* ]] || fail "raw unstaged-deleted token leaked to stdout/stderr"
+if grep -qF "$STAGED_SLACK" "$REPORTS/tree.json" "$REPORTS/tree.sarif"; then
+  fail "raw unstaged-deleted token leaked into tree report"
+fi
+git -C "$FIXTURE" reset -q -- staged-deleted.txt
+
+# 7. Static workflow contract: full history, official CLI only (no Gitleaks
 #    Action license dependency), and redacted artifacts uploaded on failure.
 WF="$REPO_ROOT/.github/workflows/gitleaks.yml"
 [[ -f "$WF" ]] || fail "missing $WF"
@@ -94,4 +132,4 @@ fi
 grep -qF 'make scan-secrets' "$WF" || fail "$WF must run make scan-secrets"
 grep -qF 'if: always()' "$WF" || fail "$WF must upload reports even when the scan fails"
 
-printf 'OK: gitleaks negative tests passed (history-only, working-tree, staged key, redaction, CI contract)\n'
+printf 'OK: gitleaks negative tests passed (history-only, working-tree, staged key, index-vs-worktree clean/delete, redaction, CI contract)\n'

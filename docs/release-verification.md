@@ -26,7 +26,7 @@ A release candidate (`vX.Y.Z-rcN`) is marked as a GitHub prerelease and never mo
    - an install bundle referencing a floating tag instead of the verified digest;
    - an unsigned SBOM or provenance file, or a signed provenance file altered after signing.
 4. Runs `make release-dry-run` (`hack/release-dry-run.sh`). This extracts `git archive HEAD` into a temporary directory, builds both release images (`migraine-operator` and `migrainectl`) plus the `migrainectl` binary archives with `ko build --push=false` and `go build`, renders `dist/install.yaml` through the same `hack/render-release-bundle.sh` full-reference contract used by `release-bundle`, writes the SPDX SBOMs, SLSA provenance statements, and `checksums.txt`, and signs the checksums, SBOMs, and provenance with an ephemeral throwaway cosign key. It pushes nothing and uses no real signing identity or repository secret.
-5. Scans Go dependencies with `govulncheck` (`make scan-deps`), scans the full Git history (`--all`) and the tracked working tree with pinned Gitleaks `v8.30.1` (`make scan-secrets`, checksum-verified CLI, `--redact=100`), and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
+5. Scans Go dependencies with `govulncheck` (`make scan-deps`), scans the full Git history (`--all`) and the exact staged Git index blobs (plus non-ignored untracked files) with pinned Gitleaks `v8.30.1` (`make scan-secrets`, checksum-verified CLI, `--redact=100`), and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
 
 After the image release, the digest-pinned bundle (`release-bundle`), and all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt` (covering `install.yaml` and the `migrainectl` archives), signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release. Post-release, `release-verify.yml` verifies the cosign image signatures, `slsaprovenance1` and `spdxjson` attestations (including subject-digest and release-SBOM equality), and the `checksums.txt` Sigstore bundle plus its explicit `install.yaml` digest-pin check.
 
@@ -89,20 +89,41 @@ gh attestation verify \
 ```
 
 `cosign verify-attestation` only proves that *an* attestation of that type is
-signed by the release workflow; to prove the attested subject and SBOM match
-the image you are deploying, assert the digest and compare the predicates as
-`release-verify.yml` does:
+signed by the release workflow. Two separate checks bind the artifacts to the
+image you are deploying, as `release-verify.yml` does:
+
+1. **SLSA subject-digest check** — proves the signed build-provenance
+   statement names the exact multi-arch image digest you resolved.
+2. **SBOM attestation equality** — proves the SPDX SBOM predicate signed into
+   the registry matches the `sbom-operator.spdx.json` asset attached to the
+   GitHub release (the subject check above does **not** compare SBOM contents).
 
 ```bash
 REPO=ghcr.io/thegorangers/migraine-operator
 REF="$REPO:<version>"
+IDENTITY='^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
+ISSUER=https://token.actions.githubusercontent.com
 DIGEST=$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' | jq -r '.digest')
 PINNED="$REPO@$DIGEST"
+
+# 1. Provenance subject must cover the resolved image index digest.
 cosign verify-attestation --type slsaprovenance1 \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$PINNED"
+  --certificate-identity-regexp "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" "$PINNED"
 cosign download attestation --predicate-type=https://slsa.dev/provenance/v1 "$PINNED" \
   | jq -e --arg d "${DIGEST#sha256:}" 'any(.payload | @base64d | fromjson | .subject[]?.digest.sha256; . == $d)' >/dev/null
+
+# 2. Signed SPDX SBOM attestation must equal the release's SBOM asset.
+#    (Download sbom-operator.spdx.json from the GitHub release first if needed:
+#     gh release download v<version> --repo thegorangers/migraine-operator \
+#       --pattern 'sbom-operator.spdx.json')
+cosign verify-attestation --type spdxjson \
+  --certificate-identity-regexp "$IDENTITY" \
+  --certificate-oidc-issuer "$ISSUER" "$PINNED"
+cosign download attestation --predicate-type=https://spdx.dev/Document "$PINNED" \
+  | jq -r 'select(.payloadType=="application/vnd.in-toto+json") | .payload | @base64d | fromjson | .predicate' \
+  > attested-sbom.spdx.json
+diff <(jq -S . sbom-operator.spdx.json) <(jq -S . attested-sbom.spdx.json)
 ```
 
 Record the resolved digest from `cosign` or `docker buildx imagetools inspect` and pin it in your cluster manifests:
