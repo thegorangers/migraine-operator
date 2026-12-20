@@ -73,5 +73,24 @@ for _ in $(seq 1 30); do
 done
 (( CA_LEN > 20 )) || { echo "FAIL: webhook CA bundle was not populated" >&2; exit 1; }
 
-"$KUBECTL" apply --dry-run=server -f "$REPO_ROOT/config/samples/migraine_v1_migrainerelease.yaml"
+# A ready Deployment and populated CA can precede the Service endpoint update.
+# Wait for an actual ready backend, then retry only the server-side smoke call;
+# a persistent admission failure still fails the release verification.
+for _ in $(seq 1 30); do
+  ENDPOINTS=$("$KUBECTL" -n migraine-operator-system get endpoints migraine-operator-webhook-service -o jsonpath='{.subsets[*].addresses[*].ip}')
+  if [[ -n "$ENDPOINTS" ]]; then break; fi
+  sleep 2
+done
+[[ -n "${ENDPOINTS:-}" ]] || { echo "FAIL: webhook Service has no ready endpoints" >&2; exit 1; }
+
+APPLIED=0
+for _ in $(seq 1 15); do
+  if "$KUBECTL" apply --dry-run=server -f "$REPO_ROOT/config/samples/migraine_v1_migrainerelease.yaml"; then
+    APPLIED=1
+    break
+  fi
+  sleep 2
+done
+(( APPLIED == 1 )) || { echo "FAIL: webhook smoke apply did not succeed" >&2; exit 1; }
+
 printf 'OK: clean Kind install and smoke apply verified for %s\n' "$IMAGE_REF"
