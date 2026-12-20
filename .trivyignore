@@ -1,0 +1,16 @@
+# Trivy findings suppressed with an explicit owner, justification and expiry.
+#
+# Triage process (docs/release-verification.md):
+#   1. Every CRITICAL/HIGH finding fails lint.yml (security-scan) and the
+#      pre-publish verify-candidate job in release.yml.
+#   2. Fix or upgrade the dependency/base image where a fix is available.
+#   3. Only when a finding is not exploitable in the operator's threat model
+#      (e.g. an unused code path or a base-image package with no network
+#      parser), add its CVE/AVD ID below with:
+#        - issue/PR link and owner
+#        - reason it is unreachable or accepted
+#        - expiry date (YYYY-MM-DD, max 30 days)
+#   4. Expired or unjustified entries block the release.
+#
+# Example (do not leave active suppressions without a linked issue and date):
+# AVD-GHSA-xxxx-yyyy-zzzz # owner=@handle issue=#1234 unreachable: no TLS server expires=2027-01-31

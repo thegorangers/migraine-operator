@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "environment": "Kind v0.30.0 / Kubernetes v1.34.0 / PostgreSQL 16-alpine / CLI 69d0d863 on 20-core 14GiB host",
+  "formula": "durations: ceil_5s(max(max_observed, 1.5 * median) + 5 * 1.4826 * MAD); meanReconcileLatencyMs: ceil_5ms(same) over 3 baseline runs",
+  "budgets": {
+    "configmap-100": {
+      "endToEndSeconds": 20.0,
+      "jobSeconds": 10.0,
+      "meanReconcileLatencyMs": 125.0
+    },
+    "image-100": {
+      "endToEndSeconds": 10.0,
+      "jobSeconds": 10.0,
+      "meanReconcileLatencyMs": 20.0
+    },
+    "image-1000": {
+      "endToEndSeconds": 25.0,
+      "jobSeconds": 20.0,
+      "meanReconcileLatencyMs": 20.0
+    },
+    "image-500": {
+      "endToEndSeconds": 15.0,
+      "jobSeconds": 15.0,
+      "meanReconcileLatencyMs": 20.0
+    }
+  }
+}

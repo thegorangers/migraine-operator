@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"os"
@@ -14,12 +15,13 @@ import (
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // realMigrationsPayload and realMigrationsHash are captured from a running
@@ -63,19 +65,19 @@ func namespaced(t *testing.T) string {
 // releaseWithSource creates the release in the API server rather than handing
 // back a detached struct. An owner reference needs a UID, and only the server
 // assigns one — the fake client happily wrote archives owned by "".
-func releaseWithSource(t *testing.T, ns string, limit *int32) *migrav1alpha1.MigraineRelease {
+func releaseWithSource(t *testing.T, ns string, limit *int32) *migrav1.MigraineRelease {
 	t.Helper()
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
-			Source:       migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+		Spec: migrav1.MigraineReleaseSpec{
+			Source:       migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 			HistoryLimit: limit,
 		},
 	}
 
-	var existing migrav1alpha1.MigraineRelease
+	var existing migrav1.MigraineRelease
 	if err := k8sClient.Get(context.Background(),
 		client.ObjectKey{Namespace: ns, Name: "svc"}, &existing); err == nil {
 		return &existing
@@ -130,7 +132,7 @@ func TestArchiveCatalogue_StoresTheRealPayloadKeyedByHash(t *testing.T) {
 	ctx := context.Background()
 
 	hash := realMigrationsHash(t)
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", hash))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", hash, sourceConfigMap(t, ns).Data))
 
 	var archive corev1.ConfigMap
 	require.NoError(t, k8sClient.Get(ctx,
@@ -146,8 +148,8 @@ func TestArchiveCatalogue_SameTagDifferentCatalogues(t *testing.T) {
 	r, ns := newHistoryFixture(t)
 	ctx := context.Background()
 
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:aaaaaaaaaaaaaaaaaa"))
-	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:bbbbbbbbbbbbbbbbbb"))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:aaaaaaaaaaaaaaaaaa", sourceConfigMap(t, ns).Data))
+	require.NoError(t, r.archiveCatalogue(ctx, releaseWithSource(t, ns, nil), "v0.0.1", "sha256:bbbbbbbbbbbbbbbbbb", sourceConfigMap(t, ns).Data))
 
 	require.Len(t, archiveNames(t, k8sClient, ns), 2, "one tag must not overwrite another catalogue")
 }
@@ -168,13 +170,13 @@ func TestEvictOldCatalogues_KeepsTheAppliedOne(t *testing.T) {
 	release := releaseWithSource(t, ns, &limit)
 
 	applied := "sha256:0000000000oldest"
-	require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", applied))
+	require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", applied, sourceConfigMap(t, ns).Data))
 	release.Status.MigrationsHash = applied
 
 	newer := []string{"sha256:1111111111second", "sha256:2222222222third0", "sha256:3333333333fourth"}
 	for i, h := range newer {
 		ageArchivesBy(t, ns, time.Duration(len(newer)-i)*time.Second)
-		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.2", h))
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.2", h, sourceConfigMap(t, ns).Data))
 	}
 
 	names := archiveNames(t, k8sClient, ns)
@@ -211,7 +213,7 @@ func TestArchiveCatalogue_ZeroLimitDisables(t *testing.T) {
 
 	zero := int32(0)
 	require.NoError(t, r.archiveCatalogue(context.Background(),
-		releaseWithSource(t, ns, &zero), "v0.0.1", realMigrationsHash(t)))
+		releaseWithSource(t, ns, &zero), "v0.0.1", realMigrationsHash(t), sourceConfigMap(t, ns).Data))
 
 	require.Empty(t, archiveNames(t, k8sClient, ns))
 }
@@ -234,17 +236,17 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
-			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, release))
 
-	release.Status = migrav1alpha1.MigraineReleaseStatus{ //nolint:exhaustruct
-		Phase:          migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{ //nolint:exhaustruct
+		Phase:          migrav1.PhaseApplied,
 		CurrentTag:     "img-tag",
 		MigrationsHash: hashConfigMapData(source.Data),
 	}
@@ -314,7 +316,7 @@ func TestRecordArchiveOutcome_ShowsAndClearsTheFailure(t *testing.T) {
 
 	require.NoError(t, r.recordArchiveOutcome(ctx, release, errors.New("quota exceeded")))
 
-	var got migrav1alpha1.MigraineRelease
+	var got migrav1.MigraineRelease
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
 	require.Contains(t, got.Status.ArchiveError, "quota exceeded",
 		"a person looking at the release must see that history is not being written")
@@ -339,17 +341,17 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
-	release := &migrav1alpha1.MigraineRelease{
+	release := &migrav1.MigraineRelease{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
-		Spec: migrav1alpha1.MigraineReleaseSpec{
+		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
-			Source: migrav1alpha1.SourceSpec{ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "svc-image"}},
+			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 		},
 	}
 	require.NoError(t, k8sClient.Create(ctx, release))
 
-	release.Status = migrav1alpha1.MigraineReleaseStatus{ //nolint:exhaustruct
-		Phase:          migrav1alpha1.PhaseApplied,
+	release.Status = migrav1.MigraineReleaseStatus{ //nolint:exhaustruct
+		Phase:          migrav1.PhaseApplied,
 		CurrentTag:     "img-tag",
 		MigrationsHash: hashConfigMapData(source.Data),
 		ArchiveError:   "a stale failure from an earlier reconcile",
@@ -364,9 +366,165 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 		NamespacedName: types.NamespacedName{Name: "svc", Namespace: ns}})
 	require.NoError(t, err)
 
-	var got migrav1alpha1.MigraineRelease
+	var got migrav1.MigraineRelease
 	require.NoError(t, k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "svc"}, &got))
 
 	require.Empty(t, got.Status.ArchiveError, "a successful archive must clear the previous failure")
 	require.NotEmpty(t, archiveNames(t, k8sClient, ns))
+}
+
+func TestConfigMapHash_FullSHA256(t *testing.T) {
+	t.Parallel()
+
+	hash := hashConfigMapData(map[string]string{"migrations.tar.b64": "payload"})
+	require.Regexp(t, `^sha256:[0-9a-f]{64}$`, hash,
+		"content identity must keep all 64 hex characters, not truncate to 24 characters")
+}
+
+func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("matching owner and data is idempotent", func(t *testing.T) {
+		r, ns := newHistoryFixture(t)
+		release := releaseWithSource(t, ns, nil)
+		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
+
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data))
+		require.NoError(t, r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data))
+		require.Len(t, archiveNames(t, k8sClient, ns), 1)
+	})
+
+	t.Run("foreign owner is rejected", func(t *testing.T) {
+		r, ns := newHistoryFixture(t)
+		release := releaseWithSource(t, ns, nil)
+		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
+
+		foreign := &corev1.ConfigMap{ //nolint:exhaustruct
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      HistoryConfigMapName("svc", hash),
+				Namespace: ns,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: migrav1.GroupVersion.String(),
+					Kind:       "MigraineRelease",
+					Name:       "svc",
+					UID:        "uid-foreign",
+					Controller: new(true),
+				}},
+			},
+			Data: map[string]string{migrationsTarKey: realMigrationsPayload(t)},
+		}
+		require.NoError(t, k8sClient.Create(ctx, foreign))
+
+		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data)
+		require.ErrorContains(t, err, "owner")
+	})
+
+	t.Run("modified payload is rejected", func(t *testing.T) {
+		r, ns := newHistoryFixture(t)
+		release := releaseWithSource(t, ns, nil)
+		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
+
+		tampered := &corev1.ConfigMap{ //nolint:exhaustruct
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      HistoryConfigMapName("svc", hash),
+				Namespace: ns,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: migrav1.GroupVersion.String(),
+					Kind:       "MigraineRelease",
+					Name:       "svc",
+					UID:        release.UID,
+					Controller: new(true),
+				}},
+			},
+			Data: map[string]string{migrationsTarKey: "dGFtcGVyZWQ="},
+		}
+		require.NoError(t, k8sClient.Create(ctx, tampered))
+
+		err := r.archiveCatalogue(ctx, release, "v0.0.1", hash, sourceConfigMap(t, ns).Data)
+		require.ErrorContains(t, err, "contents")
+	})
+}
+
+func TestArchiveCatalogue_RejectsInvalidArchive(t *testing.T) {
+	r, ns := newHistoryFixture(t)
+	release := releaseWithSource(t, ns, nil)
+
+	src := sourceConfigMap(t, ns)
+	src.Data[migrationsTarKey] = encodeTar(t, testTarEntry{
+		name: "../outside.sql", typeflag: tar.TypeReg, body: "SELECT 1;",
+	})
+	require.NoError(t, k8sClient.Update(context.Background(), src))
+
+	err := r.archiveCatalogue(context.Background(), release, "v0.0.1", "sha256:bad", src.Data)
+	require.ErrorContains(t, err, "catalogue archive")
+	require.Empty(t, archiveNames(t, k8sClient, ns))
+}
+
+func TestReconcile_InvalidArchiveBlocksJobCreation(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
+	}
+	cm := &corev1.ConfigMap{ //nolint:exhaustruct
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: release.Namespace},
+		Data: map[string]string{migrationsTarKey: encodeTar(t, testTarEntry{
+			name: "/etc/passwd", typeflag: tar.TypeReg, body: "root:x:0:0",
+		})},
+	}
+
+	r, cl := newReconciler(release, cm)
+	_, err := r.Reconcile(context.Background(), requestFor(release))
+	require.ErrorContains(t, err, "catalogue archive")
+
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(context.Background(), &jobs))
+	require.Empty(t, jobs.Items, "an unsafe catalogue must never reach a Job extraction")
+}
+
+func TestEvictOldCatalogues_ComparesFullHashAnnotation(t *testing.T) {
+	release := newTestRelease()
+	release.Name = "svc"
+	release.Spec.HistoryLimit = new(int32(0))
+	prefix := strings.Repeat("a", 63)
+	hashA := "sha256:" + prefix + "0"
+	hashB := "sha256:" + prefix + "1"
+	release.Status.MigrationsHash = hashB
+
+	archA := archiveOfAge(release, "arch-a", hashA, 2*time.Hour)
+	archB := archiveOfAge(release, "arch-b", hashB, time.Hour)
+	for _, arch := range []*corev1.ConfigMap{archA, archB} {
+		require.Equal(t, prefix, arch.Labels[labelHash],
+			"the truncated label cannot tell these two hashes apart")
+	}
+	archA.Annotations = map[string]string{annotationCatalogueHash: hashA}
+	archB.Annotations = map[string]string{annotationCatalogueHash: hashB}
+
+	r, cl := newReconciler(release, archA, archB)
+	require.NoError(t, r.evictOldCatalogues(context.Background(), release))
+
+	names := archiveNames(t, cl, release.Namespace)
+	assert.NotContains(t, names, "arch-a", "a different full hash must not hide behind a shared label prefix")
+	assert.Contains(t, names, "arch-b", "the applied full hash must stay protected")
+}
+
+func TestEvictOldCatalogues_LegacyTruncatedHashKeepsLastSuccessfulArchive(t *testing.T) {
+	release := newTestRelease()
+	release.Name = "svc"
+	release.Spec.HistoryLimit = new(int32(0))
+	// Hash recorded by an operator before full SHA-256 hashing: 17 hex chars.
+	legacyHash := realMigrationsHash(t)
+	release.Status.MigrationsHash = legacyHash
+
+	legacy := archiveOfAge(release, "arch-legacy", legacyHash, 48*time.Hour)
+	legacy.Annotations = nil
+	other := archiveOfAge(release, "arch-other", "sha256:bbbbbbbbbbbbbbbbb", time.Hour)
+	other.Annotations = map[string]string{annotationCatalogueHash: "sha256:bbbbbbbbbbbbbbbbb"}
+
+	r, cl := newReconciler(release, legacy, other)
+	require.NoError(t, r.evictOldCatalogues(context.Background(), release))
+
+	names := archiveNames(t, cl, release.Namespace)
+	assert.Contains(t, names, "arch-legacy",
+		"an un-annotated archive matching the applied truncated hash is still the last successful history")
+	assert.NotContains(t, names, "arch-other")
 }

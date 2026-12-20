@@ -1,0 +1,46 @@
+# Test fixture for cmd/options_test.go and hack/test-kustomize.sh — verifies
+# the namespaced component composes onto the base manifests with an explicit
+# operator namespace/namePrefix. The sibling watched/ fixture renders the
+# working Role/RoleBinding for an extra watched namespace (built separately
+# so its namespace is not overridden by this overlay).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: migraine-operator-system
+namePrefix: migraine-operator-
+
+resources:
+  - ../../../config/crd
+  - ../../../config/rbac
+  - ../../../config/manager
+  - ../../../config/webhook
+  - ../../../config/default/metrics_service.yaml
+
+components:
+  - ../../../config/components/namespaced
+
+patches:
+  - path: ../../../config/default/manager_metrics_patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager
+  - path: ../../../config/default/manager_webhook_patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: controller-manager
+      spec:
+        template:
+          spec:
+            containers:
+              - name: manager
+                env:
+                  - name: WATCH_NAMESPACES
+                    value: "team-a"
+    target:
+      kind: Deployment
+      name: controller-manager

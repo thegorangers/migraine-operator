@@ -18,13 +18,10 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
-	"slices"
-	"time"
 
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
@@ -39,12 +36,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
 	migrainev1beta1 "github.com/thegorangers/migraine-operator/api/v1beta1"
 	"github.com/thegorangers/migraine-operator/internal/controller"
-	webhookv1beta1 "github.com/thegorangers/migraine-operator/internal/webhook/v1beta1"
+	webhookv1 "github.com/thegorangers/migraine-operator/internal/webhook/v1"
 	"github.com/thegorangers/migraine-operator/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
 )
@@ -65,8 +63,14 @@ const (
 )
 
 //nolint:lll // kubebuilder markers must be on single lines
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=get;list;watch;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch,namespace=system
+// cert-controller watches all webhook configurations via an informer (list/watch),
+// then updates only the two CA-injected configurations by name. Keep list/watch
+// unscoped and restrict write verbs to the rendered resourceNames (custom
+// namePrefix or MUTATING_WEBHOOK_NAME / VALIDATING_WEBHOOK_NAME overrides must
+// update these resourceNames to match).
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=get;list;watch
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=update;patch,resourceNames=migraine-operator-mutating-webhook-configuration;migraine-operator-validating-webhook-configuration
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;update;patch
 
 var (
@@ -78,6 +82,7 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(migrainev1alpha1.AddToScheme(scheme))
 	utilruntime.Must(migrainev1beta1.AddToScheme(scheme))
+	utilruntime.Must(migrainev1.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -85,6 +90,7 @@ func main() {
 	var metricsAddr string
 	var probeAddr string
 	var enableLeaderElection bool
+	var watchNamespacesRaw string
 
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0",
 		"The address the metrics endpoint binds to. Use :8080 for HTTP, or leave as 0 to disable.")
@@ -92,6 +98,8 @@ func main() {
 		"The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager.")
+	flag.StringVar(&watchNamespacesRaw, "watch-namespaces", "",
+		"Comma-separated namespaces to watch. Leave empty to watch all namespaces (cluster-wide).")
 
 	opts := zap.Options{Development: true}
 	opts.BindFlags(flag.CommandLine)
@@ -99,15 +107,25 @@ func main() {
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
-		Scheme: scheme,
-		Metrics: metricsserver.Options{
-			BindAddress: metricsAddr,
-		},
-		HealthProbeBindAddress: probeAddr,
-		LeaderElection:         enableLeaderElection,
-		LeaderElectionID:       "migraine-operator.gorangers.dev",
+	watchNamespaces, err := parseWatchNamespaces(watchNamespacesRaw)
+	if err != nil {
+		setupLog.Error(err, "Invalid watch namespaces")
+		os.Exit(1)
+	}
+
+	// certStore serves webhook TLS from an atomic certificate+key snapshot.
+	// Syncer publishes each rotated pair after the CertDir commit, so TLS
+	// handshakes never observe a half-updated pair from sequential file renames.
+	certStore := &webhookcert.Store{}
+	mgrOpts := managerOptions(watchNamespaces)
+	mgrOpts.Metrics.BindAddress = metricsAddr
+	mgrOpts.HealthProbeBindAddress = probeAddr
+	mgrOpts.LeaderElection = enableLeaderElection
+	mgrOpts.WebhookServer = webhook.NewServer(webhook.Options{
+		TLSOpts: []func(*tls.Config){certStore.ConfigureTLS},
 	})
+
+	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), mgrOpts)
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
@@ -144,6 +162,10 @@ func main() {
 		setupLog.Error(err, "Failed to provision webhook serving cert")
 		os.Exit(1)
 	}
+	if err := certStore.LoadFromDir(webhookCertDir); err != nil {
+		setupLog.Error(err, "Failed to load webhook serving cert")
+		os.Exit(1)
+	}
 	// Webhook server is NOT gated on leader election: controller-runtime's
 	// webhook.Server implements manager.Runnable WITHOUT NeedLeaderElection()=true,
 	// so it starts on every replica. This is critical for HA — kube-apiserver's
@@ -152,9 +174,11 @@ func main() {
 	// blocking apply during a leader switch.
 	//
 	// cert-controller's rotator IS leader-gated (RequireLeaderElection: true
-	// below) — only the leader provisions/rotates the cert. Non-leaders pick up
-	// rotated certs via the projected Secret mount + fsnotify in webhook.Server
-	// (kubelet sync ~60s default).
+	// below) — only the leader rotates the cert stored in the Secret. Every
+	// replica (leader and non-leader) runs webhookcert.Syncer, which stages all
+	// three PEMs into the writable emptyDir CertDir (rolling back on partial
+	// failure) and atomically publishes the new keypair into certStore, which
+	// the webhook server's GetCertificate serves without a pod restart.
 	//
 	// Regression test: internal/controller/webhook_ha_test.go.
 	if err := rotator.AddRotator(mgr, &rotator.CertRotator{
@@ -180,6 +204,21 @@ func main() {
 		setupLog.Error(err, "Failed to set up webhook cert rotation")
 		os.Exit(1)
 	}
+	if err := mgr.Add(&webhookcert.Syncer{
+		// Uncached reader: in namespaced mode the operator namespace may not
+		// be part of the manager cache's WATCH_NAMESPACES.
+		Client: mgr.GetAPIReader(),
+		SecretKey: types.NamespacedName{
+			Namespace: ns,
+			Name:      secretName,
+		},
+		DNSName: fmt.Sprintf("%s.%s.svc", serviceName, ns),
+		CertDir: webhookCertDir,
+		Store:   certStore,
+	}); err != nil {
+		setupLog.Error(err, "Failed to set up webhook cert syncer")
+		os.Exit(1)
+	}
 
 	if err := (&controller.MigraineReleaseReconciler{
 		Client:   mgr.GetClient(),
@@ -189,12 +228,8 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "MigraineRelease")
 		os.Exit(1)
 	}
-	if err := (&webhookv1beta1.MigraineReleaseValidator{}).SetupWebhookWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create validating webhook")
-		os.Exit(1)
-	}
-	if err := (&webhookv1beta1.MigraineReleaseDefaulter{}).SetupWebhookWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create defaulting webhook")
+	if err := webhookv1.SetupMigraineReleaseWebhookWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create webhook", "webhook", "MigraineRelease")
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
@@ -262,7 +297,7 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 	}
 
 	if !secretMissing {
-		if certPEM, keyPEM, caPEM, ok := readValidCertFromSecret(sec, dnsName); ok {
+		if certPEM, keyPEM, caPEM, ok := webhookcert.ReadValidCertFromSecret(sec, dnsName); ok {
 			return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
 		}
 	}
@@ -288,31 +323,6 @@ func ensureWebhookCert(ctx context.Context, ns, secretName, serviceName, certDir
 		}
 	}
 	return webhookcert.WriteCertFiles(certDir, certPEM, keyPEM, caPEM)
-}
-
-func readValidCertFromSecret(sec corev1.Secret, dnsName string) (cert, key, ca []byte, ok bool) {
-	cert = sec.Data["tls.crt"]
-	key = sec.Data["tls.key"]
-	ca = sec.Data["ca.crt"]
-	if len(cert) == 0 || len(key) == 0 || len(ca) == 0 {
-		return nil, nil, nil, false
-	}
-	block, _ := pem.Decode(cert)
-	if block == nil {
-		return nil, nil, nil, false
-	}
-	parsed, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return nil, nil, nil, false
-	}
-	now := time.Now()
-	if now.Before(parsed.NotBefore) || now.After(parsed.NotAfter.Add(-7*24*time.Hour)) {
-		return nil, nil, nil, false
-	}
-	if slices.Contains(parsed.DNSNames, dnsName) {
-		return cert, key, ca, true
-	}
-	return nil, nil, nil, false
 }
 
 // getPodNamespace resolves the namespace the operator is running in. The pod

@@ -9,7 +9,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // reconcileDeletion decides whether a MigraineRelease marked for deletion may
@@ -26,7 +26,7 @@ import (
 // holding the object would only make the operator look broken.
 func (r *MigraineReleaseReconciler) reconcileDeletion(
 	ctx context.Context,
-	release *migrainev1alpha1.MigraineRelease,
+	release *migrainev1.MigraineRelease,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -36,18 +36,22 @@ func (r *MigraineReleaseReconciler) reconcileDeletion(
 	}
 
 	if hold, reason := r.deletionHold(ctx, release); hold {
+		jobName := ""
+		if attempt := observedAttempt(&release.Status); attempt != nil {
+			jobName = attempt.JobName
+		}
 		log.Info("Deletion is waiting for the migration to finish",
-			"job", release.Status.JobName, "reason", reason)
+			"job", jobName, "reason", reason)
 		r.Recorder.Eventf(release, nil, "Normal", "DeletionPending", "Reconcile",
 			"Deletion is waiting for migration Job %s to reach a terminal state. "+
 				"Annotate with %s=true to release the hold.",
-			release.Status.JobName, forceDeleteAnnotation)
+			jobName, forceDeleteAnnotation)
 
-		if err := r.updateStatus(ctx, release, func(s *migrainev1alpha1.MigraineReleaseStatus) {
+		if err := r.updateStatus(ctx, release, func(s *migrainev1.MigraineReleaseStatus) {
 			setCondition(s, metav1.Condition{
-				Type:               migrainev1alpha1.ConditionReady,
+				Type:               migrainev1.ConditionReady,
 				Status:             metav1.ConditionFalse,
-				Reason:             migrainev1alpha1.ReasonDeletionPending,
+				Reason:             migrainev1.ReasonDeletionPending,
 				Message:            reason,
 				ObservedGeneration: release.Generation,
 			})
@@ -73,18 +77,17 @@ func (r *MigraineReleaseReconciler) reconcileDeletion(
 // why their delete is hanging, so it names the Job and the way out.
 func (r *MigraineReleaseReconciler) deletionHold(
 	ctx context.Context,
-	release *migrainev1alpha1.MigraineRelease,
+	release *migrainev1.MigraineRelease,
 ) (bool, string) {
-	if release.Annotations[forceDeleteAnnotation] == "true" {
+	if release.Annotations[forceDeleteAnnotation] == labelValueTrue {
 		// Deliberately exact-match: a typo must not silently disarm the
 		// protection this whole file exists to provide.
 		return false, ""
 	}
 
-	if release.Status.Phase != migrainev1alpha1.PhaseRunning {
-		return false, ""
-	}
-
+	// Protection follows the actual active owned Job rather than Phase alone:
+	// a transient tagFrom/migrationTagFrom error (or a lagging status write)
+	// must never release an in-flight migration to the garbage collector.
 	// A Job we cannot see cannot be waited on. recordedJob also treats a UID
 	// mismatch as gone, which is what we want: a Job replaced by a third party
 	// is not the transaction we were protecting.
@@ -92,10 +95,14 @@ func (r *MigraineReleaseReconciler) deletionHold(
 	if err != nil {
 		// Err on the side of protection — an API blip must not become a
 		// green light to cascade-delete a running migration.
+		jobName := ""
+		if attempt := observedAttempt(&release.Status); attempt != nil {
+			jobName = attempt.JobName
+		}
 		return true, "Cannot determine whether migration Job " +
-			release.Status.JobName + " is still running: " + err.Error()
+			jobName + " is still running: " + err.Error()
 	}
-	if job == nil {
+	if job == nil || !jobOwnedByRelease(job, release) {
 		return false, ""
 	}
 

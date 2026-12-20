@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/api/meta"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // A failure has to be returned, not swallowed behind a fixed RequeueAfter.
@@ -18,8 +18,8 @@ import (
 func TestReconcile_TagResolutionFailure_ReturnsError(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Tag = ""
-	release.Spec.TagFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "tag"},
+	release.Spec.TagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "absent-cm", Key: "tag"},
 	}
 
 	r, cl := newReconciler(release)
@@ -30,12 +30,12 @@ func TestReconcile_TagResolutionFailure_ReturnsError(t *testing.T) {
 		"a returned error carries its own backoff; a RequeueAfter alongside it would override that")
 
 	// The operator still has to be able to see why.
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
-	assert.Equal(t, migrav1alpha1.PhaseFailed, updated.Status.Phase)
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	assert.Equal(t, migrav1.PhaseFailed, updated.Status.Phase)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonConfigMapNotFound, cond.Reason)
+	assert.Equal(t, migrav1.ReasonConfigMapNotFound, cond.Reason)
 }
 
 // An empty migrationTag is not a transient failure — it is CI not having
@@ -43,8 +43,8 @@ func TestReconcile_TagResolutionFailure_ReturnsError(t *testing.T) {
 // wakes it. Retrying on a timer in the meantime buys nothing.
 func TestReconcile_EmptyMigrationTag_WaitsForTheConfigMapEvent(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.MigrationTagFrom = &migrav1alpha1.TagFrom{
-		ConfigMapKeyRef: migrav1alpha1.ConfigMapKeyRef{Name: "absent-cm", Key: "migrationTag"},
+	release.Spec.MigrationTagFrom = &migrav1.TagFrom{
+		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "absent-cm", Key: "migrationTag"},
 	}
 
 	r, cl := newReconciler(release)
@@ -53,11 +53,11 @@ func TestReconcile_EmptyMigrationTag_WaitsForTheConfigMapEvent(t *testing.T) {
 	require.NoError(t, err, "a missing CI value is not an error to retry, it is a state to wait in")
 	assert.Zero(t, res.RequeueAfter, "the ConfigMap watch is what resumes this release")
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond, "the reason must still say what is missing")
-	assert.Equal(t, migrav1alpha1.ReasonMigrationTagEmpty, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationTagEmpty, cond.Reason)
 }
 
 // Polling a Job that is genuinely in flight is not the same thing as retrying

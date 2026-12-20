@@ -7,7 +7,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // recoveryCounter increments when the reconciler re-creates a Job
@@ -99,7 +99,7 @@ func init() {
 // recordPhase sets the given phase to 1 and every other phase to 0. Writing
 // only the active phase would leave the previous one at 1, so a rule like
 // "Failed for 15m" would fire on a release that has since recovered.
-func recordPhase(namespace, name string, phase migrainev1alpha1.MigraineReleasePhase) {
+func recordPhase(namespace, name string, phase migrainev1.MigraineReleasePhase) {
 	for _, p := range allPhases {
 		value := 0.0
 		if p == phase {
@@ -109,11 +109,11 @@ func recordPhase(namespace, name string, phase migrainev1alpha1.MigraineReleaseP
 	}
 }
 
-var allPhases = []migrainev1alpha1.MigraineReleasePhase{
-	migrainev1alpha1.PhasePending,
-	migrainev1alpha1.PhaseRunning,
-	migrainev1alpha1.PhaseApplied,
-	migrainev1alpha1.PhaseFailed,
+var allPhases = []migrainev1.MigraineReleasePhase{
+	migrainev1.PhasePending,
+	migrainev1.PhaseRunning,
+	migrainev1.PhaseApplied,
+	migrainev1.PhaseFailed,
 }
 
 // recordMigrationRunning publishes how long the in-flight migration has been

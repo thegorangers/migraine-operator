@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: team-a
+namePrefix: migraine-operator-
+
+resources:
+  - ../../../../config/components/namespaced/role.yaml
+  - ../../../../config/components/namespaced/role_binding.yaml
+
+patches:
+  - target:
+      kind: RoleBinding
+      name: manager-working-rolebinding
+    patch: |-
+      - op: replace
+        path: /subjects/0/namespace
+        value: migraine-operator-system
+      - op: replace
+        path: /subjects/0/name
+        value: migraine-operator-controller-manager

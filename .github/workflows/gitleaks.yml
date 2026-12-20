@@ -1,0 +1,38 @@
+name: Secret scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Gitleaks full-history and tree scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clone the code (full history)
+        uses: actions/checkout@v6
+        with:
+          # Required so --log-opts="--all" covers every commit on the PR/push
+          # rather than only the tip of a shallow checkout.
+          fetch-depth: 0
+
+      - name: Verify Gitleaks detection and redaction
+        run: make test-gitleaks
+
+      - name: Scan full Git history and current tree (redacted)
+        run: make scan-secrets
+
+      - name: Upload redacted Gitleaks reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: gitleaks-reports-${{ github.run_id }}
+          path: bin/gitleaks-reports/
+          if-no-files-found: error
+          retention-days: 7

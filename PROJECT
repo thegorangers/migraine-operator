@@ -27,4 +27,20 @@ resources:
   kind: MigraineRelease
   path: github.com/thegorangers/migraine-operator/api/v1beta1
   version: v1beta1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: gorangers.dev
+  group: migraine
+  kind: MigraineRelease
+  path: github.com/thegorangers/migraine-operator/api/v1
+  version: v1
+  webhooks:
+    conversion: true
+    defaulting: true
+    spoke:
+    - v1alpha1
+    - v1beta1
+    validation: true
+    webhookVersion: v1
 version: "3"

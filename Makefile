@@ -58,12 +58,52 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest kustomize ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 	./hack/test-kustomize.sh
+	./hack/verify-docs.sh
+	./hack/test-gitleaks.sh
+	./hack/test-trivy.sh
+
+.PHONY: scan-manifests
+scan-manifests: kustomize ## Render production overlays and scan manifests + Dockerfile with Trivy (set TRIVY=/path/to/trivy).
+	./hack/scan-manifests.sh
+
+.PHONY: test-trivy
+test-trivy: kustomize ## Verify rendered-manifest Trivy scan and narrow KSV-0114 exception stay fail-closed (REQUIRE_TRIVY=1 in CI).
+	./hack/test-trivy.sh
+
+.PHONY: verify-docs
+verify-docs: ## Verify documentation examples, referenced commands, links, and condition reasons.
+	./hack/verify-docs.sh
+
+.PHONY: scan-secrets
+scan-secrets: gitleaks ## Scan full Git history (--all) and current tree with pinned, checksum-verified Gitleaks (redacted).
+	./hack/scan-secrets.sh
+
+.PHONY: test-gitleaks
+test-gitleaks: gitleaks ## Run positive and negative Gitleaks detection/redaction fixtures.
+	./hack/test-gitleaks.sh
+
+.PHONY: test-release-verification
+test-release-verification: ## Run positive and negative candidate-verification fixtures.
+	./hack/test-release-verification.sh
+
+.PHONY: release-dry-run
+release-dry-run: ## Build and verify a candidate locally without pushing images, tags, or releases.
+	RELEASE_DRY_RUN_TAG="$(RELEASE_DRY_RUN_TAG)" ./hack/release-dry-run.sh "$(RELEASE_DRY_RUN_DIR)"
+
+.PHONY: scan-deps
+scan-deps: govulncheck ## Scan Go dependencies and source for known vulnerabilities with govulncheck.
+	$(GOVULNCHECK) ./...
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
 # CertManager is installed by default; skip with:
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= migraine-operator-test-e2e
+OPERATOR_IMG ?= example.com/migraine-operator:v0.0.1
+MIGRAINE_IMG ?= migraine-e2e-cli:51962d1
+MIGRAINE_CLI_ROOT ?=
+MIGRAINE_CLI_REF ?= 51962d140953db704f90049b92f385fc0f3da541
+E2E_FOCUS ?=
 
 .PHONY: setup-test-e2e
 setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
@@ -76,13 +116,31 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 			echo "Kind cluster '$(KIND_CLUSTER)' already exists. Skipping creation." ;; \
 		*) \
 			echo "Creating Kind cluster '$(KIND_CLUSTER)'..."; \
-			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
+			$(KIND) create cluster --name $(KIND_CLUSTER) && \
+			mkdir -p "$${TMPDIR:-/tmp}/migraine-e2e-markers" && \
+			touch "$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)" ;; \
 	esac
 
 .PHONY: test-e2e
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
-	$(MAKE) cleanup-test-e2e
+	@cache_dir="$${KUBECACHEDIR:-$$(mktemp -d "$${TMPDIR:-/tmp}/migraine-kubecache.XXXXXX")}"; \
+	created_cache=""; \
+	if [ -z "$${KUBECACHEDIR:-}" ]; then created_cache="$$cache_dir"; fi; \
+	trap 'if [ -n "$$created_cache" ]; then rm -rf "$$created_cache"; fi' EXIT; \
+	status=0; \
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
+		OPERATOR_IMG=$(OPERATOR_IMG) MIGRAINE_IMG=$(MIGRAINE_IMG) MIGRAINE_CLI_ROOT=$(MIGRAINE_CLI_ROOT) \
+		MIGRAINE_CLI_REF=$(MIGRAINE_CLI_REF) KUBECACHEDIR="$$cache_dir" \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -timeout=50m \
+		$(if $(E2E_FOCUS),-ginkgo.focus="$(E2E_FOCUS)" -run='$(E2E_FOCUS)|^TestE2E$$',) || status=$$?; \
+	marker="$${TMPDIR:-/tmp}/migraine-e2e-markers/$(KIND_CLUSTER)"; \
+	if [ -f "$$marker" ]; then \
+		$(MAKE) cleanup-test-e2e && rm -f "$$marker" || { rc=$$?; \
+			echo "cleanup-test-e2e failed (exit $$rc)" >&2; [ $$status -ne 0 ] || status=$$rc; }; \
+	else \
+		echo "Leaving Kind cluster '$(KIND_CLUSTER)' untouched: not created by this harness run"; \
+	fi; \
+	exit $$status
 
 .PHONY: cleanup-test-e2e
 cleanup-test-e2e: ## Tear down the Kind cluster used for e2e tests
@@ -104,11 +162,11 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
-	go build -o bin/manager cmd/main.go
+	go build -o bin/manager ./cmd/
 
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+	go run ./cmd/
 
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
@@ -153,6 +211,80 @@ deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in
 undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	"$(KUSTOMIZE)" build config/default | "$(KUBECTL)" delete --ignore-not-found=$(ignore-not-found) -f -
 
+# Namespaces to watch for the namespaced installation mode.
+WATCH_NAMESPACES ?=
+
+.PHONY: deploy-namespaced
+deploy-namespaced: manifests kustomize ## Deploy controller scoped to comma-separated WATCH_NAMESPACES (least-privilege namespaced RBAC).
+	@test -n "$(WATCH_NAMESPACES)" || { \
+		echo "WATCH_NAMESPACES is required (e.g. make deploy-namespaced WATCH_NAMESPACES=app,team-a); use 'make deploy' for cluster-wide." >&2; \
+		exit 1; \
+	}
+	cd config/manager && "$(KUSTOMIZE)" edit set image controller=${IMG}
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	repo_rel=$$(realpath --relative-to="$$tmp" "$(CURDIR)"); \
+	mkdir -p "$$tmp/operator"; \
+	{ \
+		echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
+		echo "kind: Kustomization"; \
+		echo "namespace: migraine-operator-system"; \
+		echo "namePrefix: migraine-operator-"; \
+		echo "resources:"; \
+		for r in crd rbac manager webhook; do echo "  - ../$$repo_rel/config/$$r"; done; \
+		echo "  - ../$$repo_rel/config/default/metrics_service.yaml"; \
+		echo "components:"; \
+		echo "  - ../$$repo_rel/config/components/namespaced"; \
+		echo "patches:"; \
+		for p in manager_metrics_patch.yaml manager_webhook_patch.yaml; do \
+			echo "  - path: ../$$repo_rel/config/default/$$p"; \
+			echo "    target:"; \
+			echo "      kind: Deployment"; \
+			echo "      name: controller-manager"; \
+		done; \
+		echo "  - patch: |-"; \
+		echo "      apiVersion: apps/v1"; \
+		echo "      kind: Deployment"; \
+		echo "      metadata:"; \
+		echo "        name: controller-manager"; \
+		echo "      spec:"; \
+		echo "        template:"; \
+		echo "          spec:"; \
+		echo "            containers:"; \
+		echo "              - name: manager"; \
+		echo "                env:"; \
+		echo "                  - name: WATCH_NAMESPACES"; \
+		echo "                    value: \"$(WATCH_NAMESPACES)\""; \
+		echo "    target:"; \
+		echo "      kind: Deployment"; \
+		echo "      name: controller-manager"; \
+	} > "$$tmp/operator/kustomization.yaml"; \
+	"$(KUSTOMIZE)" build --load-restrictor=LoadRestrictionsNone "$$tmp/operator" | "$(KUBECTL)" apply -f -; \
+	for ns in $$(echo "$(WATCH_NAMESPACES)" | tr ', ' ' '); do \
+		test -n "$$ns" || continue; \
+		mkdir -p "$$tmp/ns-$$ns"; \
+		{ \
+			echo "apiVersion: kustomize.config.k8s.io/v1beta1"; \
+			echo "kind: Kustomization"; \
+			echo "namespace: $$ns"; \
+			echo "namePrefix: migraine-operator-"; \
+			echo "resources:"; \
+			echo "  - ../$$repo_rel/config/components/namespaced/role.yaml"; \
+			echo "  - ../$$repo_rel/config/components/namespaced/role_binding.yaml"; \
+			echo "patches:"; \
+			echo "  - target:"; \
+			echo "      kind: RoleBinding"; \
+			echo "      name: manager-working-rolebinding"; \
+			echo "    patch: |-"; \
+			echo "      - op: replace"; \
+			echo "        path: /subjects/0/namespace"; \
+			echo "        value: migraine-operator-system"; \
+			echo "      - op: replace"; \
+			echo "        path: /subjects/0/name"; \
+			echo "        value: migraine-operator-controller-manager"; \
+		} > "$$tmp/ns-$$ns/kustomization.yaml"; \
+		"$(KUSTOMIZE)" build --load-restrictor=LoadRestrictionsNone "$$tmp/ns-$$ns" | "$(KUBECTL)" apply -f -; \
+	done
+
 ##@ Dependencies
 
 ## Location to install dependencies to
@@ -183,6 +315,22 @@ ENVTEST_K8S_VERSION ?= $(shell v='$(call gomodver,k8s.io/api)'; \
   printf '%s\n' "$$v" | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')
 
 GOLANGCI_LINT_VERSION ?= v2.12.2
+GOVULNCHECK_VERSION ?= v1.7.0
+GOVULNCHECK ?= $(LOCALBIN)/govulncheck
+GITLEAKS_VERSION ?= v8.30.1
+GITLEAKS ?= $(LOCALBIN)/gitleaks
+
+.PHONY: gitleaks
+gitleaks: ## Install pinned, checksum-verified Gitleaks CLI locally if necessary.
+	@GITLEAKS_VERSION="$(GITLEAKS_VERSION:v%=%)" ./hack/install-gitleaks.sh "$(LOCALBIN)" >/dev/null
+
+RELEASE_DRY_RUN_TAG ?= v2.0.0-rc.1
+RELEASE_DRY_RUN_DIR ?=
+
+.PHONY: govulncheck
+govulncheck: $(GOVULNCHECK) ## Download govulncheck locally if necessary.
+$(GOVULNCHECK): $(LOCALBIN)
+	$(call go-install-tool,$(GOVULNCHECK),golang.org/x/vuln/cmd/govulncheck,$(GOVULNCHECK_VERSION))
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)

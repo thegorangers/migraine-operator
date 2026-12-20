@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	migrainev1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // TestMain runs the package's tests against a real API server.
@@ -21,7 +21,7 @@ import (
 // name validation. Tests that build object names, labels or selectors have to
 // be told no by something that actually says no.
 func TestMain(m *testing.M) {
-	if err := migrainev1alpha1.AddToScheme(scheme.Scheme); err != nil {
+	if err := migrainev1.AddToScheme(scheme.Scheme); err != nil {
 		fmt.Fprintln(os.Stderr, "add scheme:", err)
 		os.Exit(1)
 	}

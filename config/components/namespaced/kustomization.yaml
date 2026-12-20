@@ -1,0 +1,73 @@
+# Opt-in component: namespaced watch mode + least-privilege RBAC.
+#
+# Usage (in your overlay that owns namePrefix/namespace):
+#   resources:
+#     - github.com/thegorangers/migraine-operator/config/crd?ref=...
+#     - github.com/thegorangers/migraine-operator/config/rbac?ref=...
+#     - github.com/thegorangers/migraine-operator/config/manager?ref=...
+#     - github.com/thegorangers/migraine-operator/config/webhook?ref=...
+#   components:
+#     - github.com/thegorangers/migraine-operator/config/components/namespaced?ref=...
+#
+# Effect: the manager ClusterRole is stripped of all working-resource rules
+# and retains only CRD and admission-webhook configuration updates (bound by
+# the base ClusterRoleBinding). Working MigraineRelease/Job/ConfigMap/Pod/
+# Event rights move to namespace-scoped Role/RoleBinding pairs (rendered in
+# the operator namespace here; `make deploy-namespaced` also renders them in
+# every namespace passed via WATCH_NAMESPACES). Secret access is granted only
+# by the operator-namespace cert Role in config/rbac. The manager pod is
+# configured with --watch-namespaces=$(WATCH_NAMESPACES); set the
+# WATCH_NAMESPACES container env var to a comma-separated namespace list.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - role.yaml
+  - role_binding.yaml
+
+patches:
+  - patch: |-
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: manager-role
+      rules:
+        # cert-controller's informer requires cluster-wide list/watch; CA
+        # injection writes are restricted to the two operator webhook configs.
+        - apiGroups:
+            - admissionregistration.k8s.io
+          resources:
+            - mutatingwebhookconfigurations
+            - validatingwebhookconfigurations
+          verbs:
+            - get
+            - list
+            - watch
+        - apiGroups:
+            - admissionregistration.k8s.io
+          resources:
+            - mutatingwebhookconfigurations
+            - validatingwebhookconfigurations
+          resourceNames:
+            - migraine-operator-mutating-webhook-configuration
+            - migraine-operator-validating-webhook-configuration
+          verbs:
+            - update
+            - patch
+        - apiGroups:
+            - apiextensions.k8s.io
+          resources:
+            - customresourcedefinitions
+          verbs:
+            - get
+            - list
+            - watch
+            - update
+            - patch
+    target:
+      kind: ClusterRole
+      name: manager-role
+  - path: manager_patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager

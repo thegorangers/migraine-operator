@@ -22,3 +22,39 @@ jobs:
         run: make lint-config
       - name: Run linter
         run: make lint
+
+  # Dependency and configuration scanning on every PR; findings are triaged
+  # per docs/release-verification.md and time-boxed in .trivyignore.
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Scan Go dependencies and source with govulncheck
+        run: make scan-deps
+
+      - name: Scan dependencies and secrets with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+      # Standalone Kustomize patches are Deployment fragments without the base
+      # securityContext; scan the rendered production overlays + Dockerfile.
+      # Also installs the pinned Trivy CLI used by the two steps below.
+      - name: Scan rendered cluster-wide and namespaced manifests with Trivy
+        run: make scan-manifests
+
+      - name: Verify Trivy KSV-0114 exception and other findings stay fatal
+        run: REQUIRE_TRIVY=1 make test-trivy

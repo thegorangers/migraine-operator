@@ -12,9 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // jobPastDeadline has existed since v0.10.0 and classifyRunningJob calls it,
@@ -22,7 +21,7 @@ import (
 // Job this operator created. Wiring the spec field is what makes it live.
 func TestBuildMigrationJob_WritesActiveDeadlineSeconds(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.JobActiveDeadlineSeconds = ptr.To(int64(1800))
+	release.Spec.JobActiveDeadlineSeconds = new(int64(1800))
 
 	job := buildMigrationJob(release, "", "test-job", "")
 
@@ -96,8 +95,8 @@ func TestReconcile_LongRunningMigrationIsReported(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{StartTime: &start},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        job.Name,
 		ObservedJobUID: job.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -108,12 +107,12 @@ func TestReconcile_LongRunningMigrationIsReported(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
 
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationRunningLong, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationRunningLong, cond.Reason)
 	assert.Contains(t, cond.Message, job.Name, "the message must name the Job to look at")
 
 	// Reporting must not terminate anything.
@@ -121,7 +120,7 @@ func TestReconcile_LongRunningMigrationIsReported(t *testing.T) {
 	assert.NoError(t, cl.Get(context.Background(), types.NamespacedName{
 		Name: job.Name, Namespace: job.Namespace,
 	}, &stillThere), "reporting a slow migration must never kill it")
-	assert.Equal(t, migrav1alpha1.PhaseRunning, updated.Status.Phase)
+	assert.Equal(t, migrav1.PhaseRunning, updated.Status.Phase)
 }
 
 // A migration that is merely slow, not wedged, keeps the plain reason.
@@ -136,8 +135,8 @@ func TestReconcile_NormalMigrationKeepsRunningReason(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{StartTime: &start},
 	}
-	release.Status = migrav1alpha1.MigraineReleaseStatus{
-		Phase:          migrav1alpha1.PhaseRunning,
+	release.Status = migrav1.MigraineReleaseStatus{
+		Phase:          migrav1.PhaseRunning,
 		JobName:        job.Name,
 		ObservedJobUID: job.UID,
 		CurrentTag:     release.Spec.Tag,
@@ -148,11 +147,11 @@ func TestReconcile_NormalMigrationKeepsRunningReason(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), requestFor(release))
 	require.NoError(t, err)
 
-	var updated migrav1alpha1.MigraineRelease
+	var updated migrav1.MigraineRelease
 	require.NoError(t, cl.Get(context.Background(), requestFor(release).NamespacedName, &updated))
-	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(updated.Status.Conditions, migrav1.ConditionReady)
 	require.NotNil(t, cond)
-	assert.Equal(t, migrav1alpha1.ReasonMigrationRunning, cond.Reason)
+	assert.Equal(t, migrav1.ReasonMigrationRunning, cond.Reason)
 }
 
 // An explicit deadline is the more specific statement, so it wins over the
@@ -162,12 +161,12 @@ func TestClassifyRunningJob_DeadlineBeatsRunningLong(t *testing.T) {
 	start := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: release.Namespace},
-		Spec:       batchv1.JobSpec{ActiveDeadlineSeconds: ptr.To(int64(60))},
+		Spec:       batchv1.JobSpec{ActiveDeadlineSeconds: new(int64(60))},
 		Status:     batchv1.JobStatus{StartTime: &start},
 	}
 
 	r, _ := newReconciler(release)
 	reason, _ := r.classifyRunningJob(context.Background(), release, job)
 
-	assert.Equal(t, migrav1alpha1.ReasonMigrationTimeout, reason)
+	assert.Equal(t, migrav1.ReasonMigrationTimeout, reason)
 }

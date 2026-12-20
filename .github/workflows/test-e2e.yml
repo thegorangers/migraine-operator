@@ -5,29 +5,111 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test-e2e:
     name: Run on Ubuntu
     runs-on: ubuntu-latest
+    # Joint failure-injection, recovery, HA, and upgrade scenarios extend
+    # the Kind + real-PostgreSQL suite beyond the original 30m budget.
+    timeout-minutes: 60
     steps:
       - name: Clone the code
         uses: actions/checkout@v6
+        with:
+          # upgrade_test.go builds the baseline from `git archive v1.6.0`.
+          # actions/checkout defaults to fetch-depth: 1 without tags, which
+          # leaves the v1.6.0 tag absent on branch and PR checkouts.
+          fetch-depth: 0
+
+      - name: Verify v1.6.0 upgrade baseline is available
+        run: |
+          if ! git rev-parse --verify --quiet 'refs/tags/v1.6.0^{commit}' >/dev/null; then
+            echo "::error::Tag v1.6.0 is missing (shallow checkout?). The upgrade e2e requires fetch-depth: 0 or an explicit fetch of refs/tags/v1.6.0."
+            exit 1
+          fi
+          git archive --format=tar refs/tags/v1.6.0 > /dev/null
+
+      # The real-PostgreSQL scenarios build the migration image from the exact
+      # CLI commit pinned in MIGRAINE_CLI_REF (Makefile) and verify its HEAD.
+      # thegorangers/migraine is private while thegorangers/migraine-operator
+      # is public, so the default repo-scoped GITHUB_TOKEN gets HTTP 404 from
+      # actions/checkout. Fail fast with a clear maintainer action instead of
+      # retrying an unauthenticated fetch or silently skipping e2e. Once the
+      # CLI repository is public, this token and guard can be removed.
+      - name: Require MIGRAINE_READ_TOKEN for private CLI checkout
+        env:
+          MIGRAINE_READ_TOKEN: ${{ secrets.MIGRAINE_READ_TOKEN }}
+        run: |
+          if [ -z "$MIGRAINE_READ_TOKEN" ]; then
+            echo "::error::MIGRAINE_READ_TOKEN is not configured on this repository. The e2e suite builds the pinned thegorangers/migraine CLI commit from private source. Add a read-only PAT (Contents: Read-only on thegorangers/migraine) as the MIGRAINE_READ_TOKEN Actions secret; see CONTRIBUTING.md#private-cli-checkout-in-ci."
+            exit 1
+          fi
+
+      - name: Checkout pinned migraine CLI source
+        uses: actions/checkout@v6
+        with:
+          repository: thegorangers/migraine
+          ref: 51962d140953db704f90049b92f385fc0f3da541
+          path: .ci/migraine-cli
+          token: ${{ secrets.MIGRAINE_READ_TOKEN }}
+
+      - name: Fetch legacy CLI upgrade baseline
+        working-directory: .ci/migraine-cli
+        # TestUpgradePreviousCLITrackingSchema runs git archive v1.3.0. A
+        # pinned commit checkout does not otherwise include historical tags.
+        run: git fetch --no-tags --depth=1 origin tag v1.3.0
 
       - name: Setup Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
 
-      - name: Install the latest version of kind
+      - name: Check go.mod is tidy
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
+          go mod tidy
+          if ! git diff --quiet -- go.mod go.sum; then
+            echo "::error::go.mod/go.sum are not tidy. Run 'go mod tidy' and commit the result."
+            git --no-pager diff -- go.mod go.sum
+            exit 1
+          fi
+
+      - name: Verify documentation and examples
+        run: make verify-docs
+
+      - name: Install pinned Kind CLI (v0.30.0)
+        run: |
+          ARCH=$(go env GOARCH)
+          curl -fsSLo ./kind "https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-${ARCH}"
+          case "$ARCH" in
+            amd64) echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  ./kind" | sha256sum --check - ;;
+            arm64) echo "7ea2de9d2d190022ed4a8a4e3ac0636c8a455e460b9a13ccf19f15d07f4f00eb  ./kind" | sha256sum --check - ;;
+            *) echo "::error::unsupported Kind architecture $ARCH"; exit 1 ;;
+          esac
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
 
       - name: Verify kind installation
         run: kind version
 
-      - name: Running Test e2e
-        run: |
-          go mod tidy
-          make test-e2e
+      # Runs the isolated Kind suite in test/e2e:
+      #   - restricted-PSA image and ConfigMap migration Jobs (no DSN leaks)
+      #   - two-replica webhook cert rotation and leader-pod loss without restart
+      #   - upgrade from v1.6.0 with alpha/beta Applied, Running, and Failed releases
+      #   - real-PostgreSQL apply, no-op, sequential, rollback (history/snapshot),
+      #     mixed/empty-DOWN refusal, and image/ConfigMap source workflows
+      #   - connection-loss fault injection + repair, operator crash/Job deletion,
+      #     finalizer/force-delete, HA during live migration, and CLI schema upgrade
+      - name: Running Test e2e (subject-matter, HA rotation, v1.6.0 upgrade, and joint PostgreSQL flows)
+        env:
+          MIGRAINE_CLI_ROOT: ${{ github.workspace }}/.ci/migraine-cli
+          # Shared CI runners need a separately measured latency budget. Local
+          # 20-core MAD budgets remain in performance-budgets.json.
+          E2E_PERF_BUDGET_FILE: test/e2e/testdata/performance-budgets-ci.json
+        run: make test-e2e
+
+      - name: Clean up Kind cluster on failure
+        if: failure()
+        run: make cleanup-test-e2e

@@ -10,14 +10,43 @@ remediations:
 |---|---|---|
 | `MigrationsApplied` | Terminal success. Status.Phase=Applied. | None. |
 | `MigrationRunning` | Job in flight (default in-progress reason) | Wait. Sustained >15 min for a small migration → check Pod logs. |
-| `ConfigMapNotFound` | Referenced source ConfigMap doesn't exist | Verify the source ConfigMap was created by your CI deploy job. Common in the 10-30 min window between services-registry merging and first CI `deploy:dev` run. |
-| `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` key is empty or missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
+| `ConfigMapNotFound` | `tagFrom` or a configured `deployIdFrom` ConfigMap is missing, unreadable, or its key is absent/empty (`Phase=Failed` before any Job is created; fails closed without creating a Job) | Verify the release/tag (or `deployIdFrom`) ConfigMap was created and populated by your CI deploy job. Recovers automatically once the key is set. While a Job is `Running`, this error never interrupts the active attempt. |
+| `MigrationTagEmpty` | `migrationTagFrom.configMapKeyRef` ConfigMap is missing, or the key is empty/missing | Check the CI step that writes `migrationTag` to the `<svc>-image` ConfigMap. |
+| `MigrationQueued` | Previous Job finished while desired inputs had changed; the follow-up Job starts on the next reconcile | Transient if brief. If sustained (>15 min), check `source.configMapRef` exists and contains a valid uncompressed `migrations.tar.b64`, and inspect operator logs. |
+| `MigrationJobReplaced` | A Job with the expected deterministic name exists but its owner UID, run-fingerprint annotation, or semantic Job/Pod spec does not match — or a `Running` Job's live UID differs from `status.attempt.jobUID` (falling back to legacy `status.observedJobUID` for releases upgraded without `status.attempt`) | Fails closed; never deletes or adopts the unexpected Job automatically. Inspect the conflicting Job and its owner before deleting it to let the operator recreate the expected Job. |
+| `MigrationConfigError` | Migration Pod cannot start due to a missing or invalid Secret key reference (`Phase=Running`) | Check `spec.dsn.secretRef` (name and key) exists in the release namespace and matches the Secret's keys. |
 | `ImagePullError` *(v0.10.0+)* | Pod cannot pull the migraine CLI image | `kubectl -n <ns> get secret ghcr-pull-secret` — the image is pulled with a per-namespace pull secret, so it has to exist in every namespace a release runs in, and be named in `spec.imagePullSecrets`. |
 | `SchedulingStalled` *(v0.10.0+)* | Pod Pending >5min with no container statuses | `kubectl describe node` — likely insufficient cluster capacity, NodeAffinity mismatch, or pending NodePort. If the namespace has a `ResourceQuota` that mandates limits, the pod is being rejected outright: set `spec.jobResources.limits`. |
 | `MigrationRunningLong` | Job still running after 30 min — possibly blocked on a database lock | Check the pod logs, then `pg_stat_activity` and `pg_locks` for a blocking transaction. Nothing is terminated; the migration keeps running. |
 | `MigrationTimeout` *(v0.10.0+)* | Job past `spec.jobActiveDeadlineSeconds`, so Kubernetes is terminating it | Only reachable when the deadline is set on the MigraineRelease. The migration was killed partway through — check `migraine_revisions` for partial-apply state, then either raise the deadline or chunk the migration. |
 | `DeletionPending` | The release is being deleted, but a migration is still applying | Wait — the delete completes on its own when the Job finishes. See [Deleting a release while a migration is running](#deleting-a-release-while-a-migration-is-running). |
 | `MigrationFailed` | Job exited non-zero (migraine error, OOMKilled, etc.) | `kubectl logs job/<release>-migrate-<hash>` — read migraine's own error output. Also check `migraine_revisions` table for partial-apply state. |
+
+A missing or invalid `source.configMapRef` (or a tar archive rejected by
+validation) is different from `ConfigMapNotFound`: the reconciler returns an
+error before updating `phase` or `Ready`, so a new release keeps an **empty
+`phase`**, an existing one keeps its previous phase (a queued release remains
+`Pending`/`MigrationQueued`), and the failure is recorded in
+`status.archiveError` and the operator logs.
+
+### `archiveError: read catalogue archive tar: unexpected EOF`
+
+This means `migrations.tar.b64` is a **gzip-compressed** tarball (for example
+`tar -czf ...`) or was truncated during base64 encoding. The archive validator
+accepts **uncompressed** tar streams with `changelog.yml` at the archive root:
+
+```bash
+tar -cf - -C migrations . | base64 -w0   # macOS: omit -w0
+kubectl -n <namespace> patch configmap <migrations-configmap> \
+  --type=merge -p '{"data":{"migrations.tar.b64":"<output>"}}'
+```
+
+Patching the ConfigMap enqueues a reconcile automatically. If a release stays
+empty after fixing the archive, confirm the webhook CA bundle is populated
+(see below) and check `kubectl -n <namespace> describe migrainerelease <name>`.
+Before retrying any failed or rolled-back migration on a production database,
+confirm you have a restorable PostgreSQL backup; see
+[compatibility.md](compatibility.md#backup-and-disaster-recovery-boundary).
 
 ## A migration that will not finish
 
@@ -143,19 +172,24 @@ reconciler refused to retry until `tag` / `migrationTag` /
 `migrationsHash` changed. The workaround was to trigger a no-op redeploy
 just to free the reconciler.
 
-Starting v0.10.0, the reconciler checks Job liveness as part of the
+Starting v0.10.0 — and retained in the current `v2.0.0-rc.1` candidate, now
+backed by `status.attempt` — the reconciler checks Job liveness as part of the
 Failed-phase no-op:
 
-- If the recorded `Status.JobName` is `NotFound` in the cluster, or
-- If a Job by that name has a different `UID` than `Status.ObservedJobUID`,
+- If the recorded `status.attempt.jobName` (or legacy `status.jobName`) is
+  `NotFound` in the cluster, or
+- If a Job by that name has a different `UID` than the recorded Job UID,
 
-the reconciler treats the Job as gone and re-creates. The
-`migraine_release_recovery_total{namespace, name}` counter increments
-once per recovery; observe it via the operator's `/metrics` endpoint.
+the reconciler treats the Job as gone, increments the
+`migraine_release_recovery_total{namespace, name}` counter, and starts the
+normal creation path. A fresh Job is created when the deterministic name is
+free; a replacement Job already occupying that name is adopted only after
+passing the owner-UID, full run-fingerprint, and semantic Job/Pod spec
+checks (otherwise the release fails closed with `MigrationJobReplaced`).
 
 Skip-if-unchanged semantics are preserved when the Job IS alive — a
-Failed MigraineRelease with an alive Job still waits for a tag/hash
-change (the original intended behavior).
+Failed MigraineRelease with an unchanged alive Job still waits for a
+tag/hash/`deployId`/`sourceIdentity` change.
 
 ## When recovery doesn't fire
 
@@ -165,8 +199,8 @@ a Failed-state Job, check:
 1. **MigraineRelease's `Status.Phase` is actually `Failed`.** If it's
    `Running`, the existing `reconcileRunningJob` recovery path (pre-
    v0.10.0) already handles missing Jobs.
-2. **The operator pod is on v0.10.0+.** `kubectl -n migraine-system get
-   pod -l app=migraine-operator -o jsonpath='{.items[0].spec.containers[0].image}'`
+2. **The operator pod is on v0.10.0+.** `kubectl -n migraine-operator-system get
+   pod -l app.kubernetes.io/name=migraine-operator -o jsonpath='{.items[0].spec.containers[0].image}'`
    — expect tag `0.10.0` or higher.
 3. **Reconcile interval has elapsed.** The recovery triggers on the next
    reconcile, not instantly. Default interval is 10s; force a reconcile
@@ -193,9 +227,11 @@ Series are removed when a release is deleted, so a stale alert never points at
 a release that no longer exists.
 
 `config/prometheus/alerts.yaml` ships a `PrometheusRule` covering the failures
-worth waking up for: a migration stuck over 30 minutes, a failed migration, a
-release stuck Pending for 15 minutes, repeated Job recovery, and the operator
-itself not being scraped. It renders with the rest of `config/prometheus`.
+worth waking up for: a migration stuck over 30 minutes, a `Failed` release
+(either a failed Job or a pre-Job `ConfigMapNotFound` / `MigrationTagEmpty`
+error), a release stuck `Pending` (`MigrationQueued`) for 15 minutes, repeated
+Job recovery, and the operator itself not being scraped. It renders with the
+rest of `config/prometheus`.
 Tune the `for:` durations to your deployment cadence — the defaults assume
 migrations finish in minutes.
 

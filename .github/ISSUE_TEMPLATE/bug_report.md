@@ -10,12 +10,12 @@ assignees: ''
 
 - **migraine-operator version / image**:
   ```
-  kubectl get pod -n migraine-system -l app=migraine-operator \
-    -o jsonpath='{.items[0].spec.containers[0].image}'
+  kubectl -n migraine-operator-system get deploy migraine-operator-controller-manager \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="manager")].image}'
   ```
   Output:
 
-- **Kubernetes version** (`kubectl version --short`):
+- **Kubernetes version** (`kubectl version -o json | jq -r .serverVersion.gitVersion`):
 
 - **migraine CLI image in use** (from `MigraineRelease` or operator config):
 
@@ -41,7 +41,7 @@ assignees: ''
 ## Operator logs
 
 ```
-kubectl logs -n migraine-system -l app=migraine-operator --tail=200
+kubectl -n migraine-operator-system logs deploy/migraine-operator-controller-manager --tail=200
 ```
 
 ```

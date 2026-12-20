@@ -9,40 +9,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A post-release check that the published images are actually signed.** The
-  migraine repository has had one; this one did not, so nothing verified after
-  the fact that a release's images carried a signature traceable to the
-  workflow that built them. `release-verify.yml` runs after every successful
-  Release — including release candidates, since an rc is what gets deployed to
-  a cluster for the smoke test — and checks the cosign signature on both the
-  operator and migrainectl images, plus the well-formedness of the SBOM assets.
+- **CRD `migraine.gorangers.dev/v1` storage version and conversion hub.**
+  `api/v1` is now the storage version and conversion hub for `MigraineRelease`;
+  `v1alpha1` and `v1beta1` remain served and round-trip through `/convert`
+  without losing spec or status fields, including explicit zero values
+  (`historyLimit: 0`, `jobTTLSecondsAfterFinished: 0`) and `status.attempt`.
+  Controller, defaulting/validating webhooks, and the scheme now use `api/v1`.
+  Switching the CRD storage version requires a **major** release under the
+  published semver policy in `RELEASE.md`; the candidate will be tagged
+  `v2.0.0-rc.1` (stable `v2.0.0`), with upgrade from `v1.6.0` verified.
+- **Immutable migration attempts and validated source snapshots.** Every run
+  records an immutable `status.attempt` input snapshot and full run
+  fingerprint; source archives/ConfigMaps are validated against the expected
+  content before a Job adopts them, and in-flight Jobs keep their original
+  observed inputs if desired state changes.
+- **Least-privilege namespaced installation.** `make deploy-namespaced
+  WATCH_NAMESPACES=...` and `config/components/namespaced` restrict informer
+  caches/watches to the watched namespaces, render namespace-scoped
+  `Role`/`RoleBinding` working permissions there, and reduce the manager
+  ClusterRole to CRD and webhook-configuration rules only (no Secret reads).
+- **Per-replica HA webhook certificate rotation.** All manager replicas rotate
+  webhook certificates through a transactional, snapshot-served cert syncer
+  (`internal/webhookcert`), avoiding webhook outages during leader failover
+  or rolling updates.
+- **Pre-publication release-candidate verification.** `make release-dry-run`
+  and `hack/verify-release-candidate.sh` build both images (`migraine-operator`
+  and `migrainectl`) and the `migrainectl` archive from a clean source archive,
+  generate SPDX SBOMs and SLSA provenance, sign checksums/SBOMs/provenance, and
+  verify the candidate in an isolated Kind cluster without pushing anything.
+  CI gates releases on this check plus govulncheck and Trivy (`fs` and built
+  image scans), and pins the distroless base image by digest.
+- **Post-release signature verification.** `release-verify.yml` runs after
+  every successful Release — including release candidates — and cryptographically
+  verifies the cosign keyless signature, SLSA v1 provenance attestation, and
+  SPDX SBOM attestation (matching the release SBOM asset and subject digest)
+  on both the operator and migrainectl images, plus the signed `checksums.txt`.
+  The `release-bundle` job now publishes the digest-pinned `install.yaml` and
+  SBOM assets to the GitHub release.
+- **Compatibility policy and clean-room operations docs.** Added
+  `docs/compatibility.md` (CLI ↔ Operator ↔ CRD `v1` ↔ Kubernetes/PostgreSQL
+  matrix, semver and support windows, backup boundary) and expanded the
+  install/upgrade/troubleshooting guides with ConfigMap archive packaging,
+  local Kind image loading, and least-privilege namespaced RBAC verification.
 
-  It fails when fewer than two SBOMs are attached rather than looping over an
-  empty glob, which is how a verification job quietly stops verifying.
+### Changed
+
+- **Migration Pod and RBAC hardening.** Migration Jobs run with
+  `runAsNonRoot`, `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`,
+  all Linux capabilities dropped, `seccompProfile: RuntimeDefault`, and
+  `automountServiceAccountToken: false`; EmptyDir root `chmod` is skipped.
+  Failed release conditions and test output redact sensitive values.
+- **Scale and performance verification.** Added real-PostgreSQL Kind e2e for
+  100/500/1000-revision catalogues, long-running migrations (`RunningLong`),
+  fail-closed latency budgets, and upgrade/fault-injection recovery coverage.
 
 ### Fixed
 
+- **Reconcile state machine and legacy upgrade recovery.** Failed or early
+  config/tag errors keep accurate phases and preserve the last successful
+  fields; a verified terminal legacy (`v1.6.0`) Job is deleted before retrying
+  desired state, replaced Job UIDs fail closed, and recovery from early config
+  errors works after a prior success.
 - **Tag names no longer reach a shell uninterpolated in the release-verify
-  workflows.** A git ref may legally contain `;`, `$`, quotes and backticks, so
-  a tag is attacker-controlled input to anyone able to push one, and `${{ }}`
-  inside `run:` is substituted before the shell parses the line. The tag now
-  travels through `env:` and is rejected unless it matches a plain semver
-  shape. The same pattern was present in the migraine repository, which is
-  where this workflow was copied from, and is fixed there too.
+  workflow.** Git ref names are passed through `env:` and validated against a
+  strict semver shape before use in shell commands.
+- **Local Kind smoke run for unpublished candidates.** The candidate smoke
+  script runs the tarball-loaded immutable tag (a Docker-archive import
+  re-serializes the manifest digest, and a private registry rejects anonymous
+  pulls by digest) while still asserting that the rendered bundle pins the
+  exact verified `@sha256:` candidate digest.
+- **A release candidate no longer moves `:latest`.** Both image builds add
+  `latest` only when the version has no hyphen, and the GitHub Release is
+  marked `prerelease` for hyphenated tags, so an RC never becomes the default
+  install.
+- **Private CLI checkout in e2e CI.** `.github/workflows/test-e2e.yml` now
+  checks out the pinned private `thegorangers/migraine` commit with
+  `secrets.MIGRAINE_READ_TOKEN` and fails fast with maintainer setup
+  instructions when the secret is absent, instead of retrying an
+  unauthenticated fetch or silently skipping e2e.
+- **Public-readiness documentation and licensing.** Corrected support-window
+  and asset-version references for the `v2.0.0-rc.1` candidate across
+  `SECURITY.md`, `README.md`, `RELEASE.md`, `ROADMAP.md`, and `docs/`; removed
+  broken links to internal design notes; documented `migrainectl` archive
+  naming and pre-apply `install.yaml` verification; marked historical
+  migration/performance guides; and added the canonical Apache-2.0 `LICENSE`
+  file matching the existing source headers and OCI image labels.
 
+### Security
 
-### Fixed
-
-- **A release candidate no longer moves `:latest`.** `RELEASE.md` recommends
-  cutting an `rcN` tag and smoke-testing that image in a cluster before the
-  real release — but the pipeline tagged every build `${VERSION},latest`, so
-  the rc would have become what `:latest` resolves to for everyone. The rc flow
-  the document recommends could not be used safely.
-
-  Both image builds now add `latest` only when the version has no hyphen, and
-  the GitHub Release is marked `prerelease` for those tags, so an rc does not
-  present itself as the version to install.
-
+- **Least-privilege webhook RBAC and rendered-manifest Trivy scanning.**
+  Admission webhook-configuration `update`/`patch` permissions are now split
+  from cert-controller's informer `list`/`watch` and restricted via
+  `resourceNames` to the two operator-owned webhook configurations in both
+  cluster-wide and namespaced modes. CI scans rendered Kustomize overlays and
+  the `Dockerfile` with Trivy instead of standalone patch fragments, using a
+  narrow, expiring (`2027-01-18`) Rego `--ignore-policy` for the Trivy v0.70.0
+  `KSV-0114` `resourceNames` blind spot; `make test-trivy` verifies other
+  ClusterRoles and findings remain fatal.
+- **Full-history and current-tree secret scanning.** Integrated pinned,
+  SHA-256-checksum-verified Gitleaks `v8.30.1` (official CLI, no Gitleaks
+  Action license dependency) via `make scan-secrets` and
+  `.github/workflows/gitleaks.yml` (`fetch-depth: 0`, `--redact=100` JSON and
+  SARIF artifacts uploaded on every outcome). Scans fail closed on PRs, pushes
+  to `main`, and release-candidate verification. `make test-gitleaks` (also run
+  by `make test`) proves detection of history-only, working-tree, and staged
+  leaks and verifies reports never contain the raw token. No `.gitleaksignore`
+  or allowlist suppressions are configured.
+- **Release bundle pins the exact single-`@` operator image reference.** The
+  `release` job exports the full `ko` stdout reference (`repo@sha256:<index-digest>`)
+  as `operator_image_ref` / `OPERATOR_IMAGE_REF`, and `release-bundle` plus
+  `make release-dry-run` render through `hack/render-release-bundle.sh`
+  (`make build-installer IMG="$OPERATOR_IMAGE_REF"`) instead of prepending the
+  repository a second time. Doubled prefixes and bare digests are rejected.
 
 ## [v1.6.0] - 2026-09-04
 

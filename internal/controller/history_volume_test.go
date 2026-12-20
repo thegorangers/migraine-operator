@@ -7,7 +7,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 func historyVolume(t *testing.T, job *batchv1.Job) *corev1.Volume {
@@ -42,8 +42,8 @@ func volumeByName(t *testing.T, job *batchv1.Job, name string) *corev1.Volume {
 // recorded copy while reporting success.
 func TestBuildMigrationJob_HistoryReachesTheMigraineContainer(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "test-migrations-image"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "test-migrations-image"},
 	}
 
 	job := buildMigrationJob(release, "v1.0.0", "job-name", "abc123def456")
@@ -109,8 +109,8 @@ func initContainerByName(t *testing.T, job *batchv1.Job, name string) *corev1.Co
 // migraine falls back to the copy recorded at apply time.
 func TestBuildMigrationJob_NoHistoryHashNoVolume(t *testing.T) {
 	release := newTestRelease()
-	release.Spec.Source = migrav1alpha1.SourceSpec{
-		ConfigMapRef: &migrav1alpha1.ConfigMapRef{Name: "test-migrations-image"},
+	release.Spec.Source = migrav1.SourceSpec{
+		ConfigMapRef: &migrav1.ConfigMapRef{Name: "test-migrations-image"},
 	}
 
 	job := buildMigrationJob(release, "v1.0.0", "job-name", "")

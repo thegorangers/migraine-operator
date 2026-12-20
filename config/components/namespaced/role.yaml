@@ -1,0 +1,75 @@
+# Namespace-scoped working rules for the MigraineRelease reconciler.
+# Mirrors the working subset of the generated ClusterRole in
+# config/rbac/role.yaml (from internal/controller/migrainerelease_controller.go),
+# intentionally omitting Secrets: DSN credentials reach the migration
+# container through SecretKeyRef without the operator reading them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: migraine-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: manager-working-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  - events.k8s.io
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - migraine.gorangers.dev
+  resources:
+  - migrainereleases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - migraine.gorangers.dev
+  resources:
+  - migrainereleases/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - migraine.gorangers.dev
+  resources:
+  - migrainereleases/status
+  verbs:
+  - get
+  - patch
+  - update

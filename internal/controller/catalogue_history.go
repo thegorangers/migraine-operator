@@ -9,10 +9,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 )
 
 // Labels on archived catalogues, used to find and evict them.
@@ -20,6 +19,8 @@ const (
 	labelRelease = "migraine.gorangers.dev/release"
 	labelTag     = "migraine.gorangers.dev/tag"
 	labelHash    = "migraine.gorangers.dev/hash"
+
+	annotationCatalogueHash = "migraine.gorangers.dev/archive-hash"
 )
 
 // defaultHistoryLimit is how many catalogues are kept per release.
@@ -38,27 +39,27 @@ const defaultHistoryLimit = 3
 // Deployment does by keeping old ReplicaSets: history is what lets a
 // declarative controller converge backwards.
 func (r *MigraineReleaseReconciler) archiveCatalogue(
-	ctx context.Context, release *migrav1alpha1.MigraineRelease, migrationTag, migrationsHash string,
+	ctx context.Context,
+	release *migrav1.MigraineRelease,
+	migrationTag, migrationsHash string,
+	sourceData map[string]string,
 ) error {
 	if migrationsHash == "" || historyLimit(release) == 0 {
 		return nil
 	}
 
-	src := release.Spec.Source.ConfigMapRef
-	if src == nil {
-		// Image mode carries its catalogue in the application image, which the
-		// operator does not unpack; nothing to archive here.
+	// sourceData was read and validated once for this run; archiving from the
+	// same map guarantees the history archive matches the attempt's full hash.
+	if sourceData == nil {
 		return nil
 	}
 
-	var payload corev1.ConfigMap
-	if err := r.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: src.Name}, &payload); err != nil {
-		return fmt.Errorf("read source ConfigMap %s: %w", src.Name, err)
-	}
-
-	data, ok := payload.Data[migrationsTarKey]
+	data, ok := sourceData[migrationsTarKey]
 	if !ok {
 		return nil
+	}
+	if err := validateCatalogueArchive(data); err != nil {
+		return fmt.Errorf("validate catalogue archive: %w", err)
 	}
 
 	archive := &corev1.ConfigMap{
@@ -70,21 +71,37 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 				labelTag:     migrationTag,
 				labelHash:    hashLabelValue(migrationsHash),
 			},
+			Annotations: map[string]string{
+				annotationCatalogueHash: migrationsHash,
+			},
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       releaseKind,
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Data: map[string]string{migrationsTarKey: data},
 	}
 
-	// Archives are written once and keyed by content hash, so an existing one
-	// already holds the same bytes.
-	if err := r.Create(ctx, archive); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create catalogue archive: %w", err)
+	if err := r.Create(ctx, archive); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create catalogue archive: %w", err)
+		}
+
+		var existing corev1.ConfigMap
+		if getErr := r.Get(ctx, client.ObjectKey{
+			Namespace: release.Namespace, Name: archive.Name,
+		}, &existing); getErr != nil {
+			return fmt.Errorf("read existing catalogue archive: %w", getErr)
+		}
+		if !controllerOwnedByRelease(&existing, release) {
+			return fmt.Errorf("catalogue archive %s exists with a different owner; refusing to adopt", archive.Name)
+		}
+		if existing.Data[migrationsTarKey] != data {
+			return fmt.Errorf("catalogue archive %s exists with different contents; refusing to adopt", archive.Name)
+		}
 	}
 
 	return r.evictOldCatalogues(ctx, release)
@@ -96,7 +113,7 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 // rollback it is one of the oldest objects, and dropping it would remove the
 // history for exactly the version now in the database.
 func (r *MigraineReleaseReconciler) evictOldCatalogues(
-	ctx context.Context, release *migrav1alpha1.MigraineRelease,
+	ctx context.Context, release *migrav1.MigraineRelease,
 ) error {
 	limit := historyLimit(release)
 
@@ -108,7 +125,15 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 		return fmt.Errorf("list catalogue archives: %w", err)
 	}
 
-	keep := archives.Items
+	// Per-attempt source snapshots carry labelRelease too, but they are a
+	// correctness boundary for running Jobs, not rollback history.
+	keep := make([]corev1.ConfigMap, 0, len(archives.Items))
+	for _, item := range archives.Items {
+		if item.Labels[labelSourceSnapshot] == labelValueTrue {
+			continue
+		}
+		keep = append(keep, item)
+	}
 	ttl := catalogueTTL(release)
 
 	// Two independent bounds, so the cheap early exit only applies when
@@ -131,7 +156,7 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 
 		// The catalogue matching what is applied right now is the down
 		// migrations for the schema in the database. Neither bound touches it.
-		if item.Labels[labelHash] == hashLabelValue(protected) {
+		if isProtectedCatalogue(item, protected) {
 			continue
 		}
 
@@ -152,9 +177,24 @@ func (r *MigraineReleaseReconciler) evictOldCatalogues(
 	return nil
 }
 
+// isProtectedCatalogue reports whether an archive holds the currently applied
+// catalogue. New archives compare their full-hash annotation; an archive
+// written before full hashes existed falls back to its exact truncated label
+// so the still-referenced last successful history is not deleted on upgrade.
+func isProtectedCatalogue(item *corev1.ConfigMap, protectedHash string) bool {
+	if protectedHash == "" {
+		return false
+	}
+	if full := item.Annotations[annotationCatalogueHash]; full != "" {
+		return full == protectedHash
+	}
+
+	return item.Labels[labelHash] == hashLabelValue(protectedHash)
+}
+
 // catalogueTTL is how long an archive may live regardless of how few there
 // are. Zero means no age bound, which is the default.
-func catalogueTTL(release *migrav1alpha1.MigraineRelease) time.Duration {
+func catalogueTTL(release *migrav1.MigraineRelease) time.Duration {
 	if release.Spec.CatalogueTTLSeconds == nil {
 		return 0
 	}
@@ -162,7 +202,7 @@ func catalogueTTL(release *migrav1alpha1.MigraineRelease) time.Duration {
 	return time.Duration(*release.Spec.CatalogueTTLSeconds) * time.Second
 }
 
-func historyLimit(release *migrav1alpha1.MigraineRelease) int {
+func historyLimit(release *migrav1.MigraineRelease) int {
 	if release.Spec.HistoryLimit == nil {
 		return defaultHistoryLimit
 	}

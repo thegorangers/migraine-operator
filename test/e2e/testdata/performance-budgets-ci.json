@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "environment": "GitHub Actions ubuntu-latest shared runner / Kind v0.30.0 / Kubernetes v1.34.0 / PostgreSQL 16-alpine / CLI 51962d1",
+  "formula": "durations inherit the repeated-host MAD budgets; meanReconcileLatencyMs uses ceil_5ms(1.5 * 20.38ms worst observed shared-runner image latency) = 35ms, with further calibration required on subsequent CI runs",
+  "budgets": {
+    "configmap-100": {
+      "endToEndSeconds": 20.0,
+      "jobSeconds": 10.0,
+      "meanReconcileLatencyMs": 125.0
+    },
+    "image-100": {
+      "endToEndSeconds": 10.0,
+      "jobSeconds": 10.0,
+      "meanReconcileLatencyMs": 35.0
+    },
+    "image-1000": {
+      "endToEndSeconds": 25.0,
+      "jobSeconds": 20.0,
+      "meanReconcileLatencyMs": 35.0
+    },
+    "image-500": {
+      "endToEndSeconds": 15.0,
+      "jobSeconds": 15.0,
+      "meanReconcileLatencyMs": 35.0
+    }
+  }
+}

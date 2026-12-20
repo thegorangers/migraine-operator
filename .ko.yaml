@@ -1,1 +1,7 @@
-defaultBaseImage: gcr.io/distroless/static:nonroot
+# Pin the base image by immutable multi-arch index digest rather than the
+# floating :nonroot tag so a rebuild cannot silently change the runtime base.
+# Resolve updates with:
+#   docker buildx imagetools inspect gcr.io/distroless/static:nonroot
+# Dependabot (docker ecosystem, root Dockerfile) and the release dry-run gate
+# keep base-image changes reviewed rather than silent.
+defaultBaseImage: gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5

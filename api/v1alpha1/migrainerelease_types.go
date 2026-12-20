@@ -48,6 +48,9 @@ const (
 	ReasonDeletionPending      = "DeletionPending"      // v1.6.0
 	ReasonMigrationRunningLong = "MigrationRunningLong" // v1.6.0
 	ReasonMigrationTagEmpty    = "MigrationTagEmpty"    // v1.6.0
+	ReasonMigrationQueued      = "MigrationQueued"
+	ReasonMigrationJobReplaced = "MigrationJobReplaced"
+	ReasonMigrationConfigError = "MigrationConfigError"
 )
 
 // SourceSpec defines where to find migration files.
@@ -211,6 +214,21 @@ type MigraineReleaseSpec struct {
 	CatalogueTTLSeconds *int64 `json:"catalogueTTLSeconds,omitempty"`
 }
 
+// MigrationAttemptStatus is the immutable snapshot of the resolved inputs
+// that produced a migration Job. A Job's terminal outcome is attributed to
+// this snapshot, never to desired inputs changed while the Job was running.
+type MigrationAttemptStatus struct {
+	Tag            string `json:"tag,omitempty"`
+	MigrationTag   string `json:"migrationTag,omitempty"`
+	MigrationsHash string `json:"migrationsHash,omitempty"`
+	DeployID       string `json:"deployId,omitempty"`
+	MigraineImage  string `json:"migraineImage,omitempty"`
+	// sourceIdentity is the resolved image source (image + path) for image-based catalogues.
+	SourceIdentity string    `json:"sourceIdentity,omitempty"`
+	JobName        string    `json:"jobName,omitempty"`
+	JobUID         types.UID `json:"jobUID,omitempty"`
+}
+
 // MigraineReleaseStatus defines the observed state of MigraineRelease.
 type MigraineReleaseStatus struct {
 	// phase is the current phase of the release.
@@ -237,6 +255,12 @@ type MigraineReleaseStatus struct {
 	MigrationsHash string `json:"migrationsHash,omitempty"`
 	// currentMigrationTag is the migration changelog tag from the last successful run.
 	CurrentMigrationTag string `json:"currentMigrationTag,omitempty"`
+
+	// attempt is the immutable input snapshot of the currently running or
+	// most recently observed migration Job. JobName and ObservedJobUID mirror
+	// the active attempt's JobName and JobUID for upgrade compatibility.
+	// +optional
+	Attempt *MigrationAttemptStatus `json:"attempt,omitempty"`
 
 	// archiveError says why the migration catalogue could not be archived, and
 	// is empty when it could. Archiving is not a precondition for migrating —

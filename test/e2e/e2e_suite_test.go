@@ -32,7 +32,7 @@ import (
 
 var (
 	// managerImage is the manager image to be built and loaded for testing.
-	managerImage = "example.com/migraine-operator:v0.0.1"
+	managerImage = configuredOperatorImage()
 )
 
 // TestE2E runs the e2e test suite to validate the solution in an isolated environment.
@@ -46,6 +46,9 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
+	ExpectWithOffset(1, validatePinnedImage(managerImage)).To(Succeed(),
+		"manager image must carry an explicit non-latest tag")
+
 	By("building the manager image")
 	cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", managerImage))
 	_, err := utils.Run(cmd)
@@ -62,5 +65,5 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
-	// No external cleanup needed.
+	cleanupRotatedDiscoveryCaches()
 })

@@ -3,34 +3,45 @@
 `migrainectl` is an out-of-band administrative CLI for clusters running
 `migraine-operator`. It exists for the cluster-operations work that doesn't
 fit inside the operator's reconcile loop — starting with rewriting Helm
-release storage Secrets after a CRD API-group rename. v0.1.0 ships a single
-toolkit, `helm-storage` (`get` / `patch` / `fix-apiversion`), built on
-`client-go` and tested against `fake.Clientset` (no envtest needed).
-
-Design context: [docs/plans/2026-05-25-migrainectl-helm-storage-design.md](../plans/2026-05-25-migrainectl-helm-storage-design.md).
+release storage Secrets after a CRD API-group rename (such as the historical
+`v1.3.0` `migraine.thegorangers.com` → `migraine.gorangers.dev` cutover; the
+`v1alpha1` → `v1` version change in Operator `v2.0.0` is handled in-cluster by
+the `/convert` webhook and does **not** require rewriting Helm Secrets). It
+ships the `helm-storage` toolkit (`get` / `patch` / `fix-apiversion`), built
+on `client-go` and tested against `fake.Clientset`.
 
 ## Installation
 
-`migrainectl` is **version-locked to migraine-operator** for v0.1.x: pick the
-same tag as your operator release. Independent `migrainectl/vX.Y.Z` tags are
-planned for v0.2.
+`migrainectl` is **released from the same tag as `migraine-operator`** (for
+example Operator `v2.0.0-rc.1`); there are no separate `migrainectl/vX.Y.Z`
+tags. Pick the tag matching your operator release.
 
-Use the migrainectl from the same tag as your migraine-operator release.
 Browse [GitHub Releases](https://github.com/thegorangers/migraine-operator/releases)
-to find the operator version you're running, then:
+to find the operator version you're running, then download the archive and
+verify it against the release's signed `checksums.txt` (the archive filename
+omits the leading `v`, e.g. `migrainectl_2.0.0-rc.1_linux_amd64.tar.gz`):
 
 ```bash
-# tarball (linux/{amd64,arm64}, darwin/{amd64,arm64})
-curl -L -o migrainectl.tar.gz \
-  https://github.com/thegorangers/migraine-operator/releases/download/v<operator-version>/migrainectl_<operator-version>_linux_amd64.tar.gz
-tar -xzf migrainectl.tar.gz
+# tarball (linux/{amd64,arm64}, darwin/{amd64,arm64}); <version> has no leading 'v'
+curl -LO \
+  https://github.com/thegorangers/migraine-operator/releases/download/v<version>/migrainectl_<version>_linux_amd64.tar.gz
+gh release download v<version> --repo thegorangers/migraine-operator \
+  --pattern 'checksums.txt' --pattern 'checksums.txt.sigstore.json'
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --strict --ignore-missing --check checksums.txt
+tar -xzf "migrainectl_<version>_linux_amd64.tar.gz"
 ```
 
-For one-shot in-cluster use:
+For one-shot in-cluster use, verify the image signature first (see
+[RELEASE.md](../../RELEASE.md)), then:
 
 ```bash
 kubectl run --rm -it migrainectl \
-  --image=ghcr.io/thegorangers/migrainectl:<operator-version> \
+  --image=ghcr.io/thegorangers/migrainectl:<version> \
   --restart=Never \
   -- helm-storage fix-apiversion --all-namespaces \
        --from migraine.thegorangers.com \
@@ -143,7 +154,7 @@ Validate a release end-to-end against a real cluster:
 
 ## See also
 
-- Full design + rationale:
-  [docs/plans/2026-05-25-migrainectl-helm-storage-design.md](../plans/2026-05-25-migrainectl-helm-storage-design.md)
-- Operational procedure:
+- Operational procedure and safety checks:
   [docs/runbooks/crd-group-rename.md](../runbooks/crd-group-rename.md)
+- Historical `v1.3.0` CRD group cutover recipe:
+  [docs/migration-v1.0.md](../migration-v1.0.md)

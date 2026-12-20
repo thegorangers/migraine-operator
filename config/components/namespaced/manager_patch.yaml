@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          args:
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            - --watch-namespaces=$(WATCH_NAMESPACES)
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Overridden by `make deploy-namespaced WATCH_NAMESPACES=...` or
+            # by the user's overlay. Empty value keeps cluster-wide watching.
+            - name: WATCH_NAMESPACES
+              value: ""

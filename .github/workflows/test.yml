@@ -44,8 +44,17 @@ jobs:
             exit 1
           fi
 
+      # Runs unit + envtest suites, kustomize render invariants for the base,
+      # high-availability and namespaced modes, and the documentation/example
+      # release gate (hack/verify-docs.sh).
       - name: Running Tests
         run: make test
+
+      # Explicit release-gate step: examples use apiVersion v1, every `make`
+      # target and local path referenced in README/docs exists, and all CRD
+      # Ready-condition reasons are documented.
+      - name: Verify documentation and examples
+        run: make verify-docs
 
       - name: Upload coverage to Codecov
         if: always()
@@ -56,3 +65,61 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  # Consumer-like dry-run on every PR: build the candidate without pushing,
+  # verify checksums/SBOM/provenance/negative fixtures, and install the
+  # digest-pinned bundle into a fresh Kind cluster for a smoke apply.
+  release-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Install ko and cosign (pinned)
+        uses: ko-build/setup-ko@v0.9
+        with:
+          version: v0.19.2
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+        with:
+          cosign-release: v3.0.6
+
+      - name: Run release-verification negative fixtures
+        run: make test-release-verification
+
+      - name: Build dry-run candidate without publishing
+        env:
+          RELEASE_DRY_RUN_TARGETS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+        run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
+
+      - name: Scan built operator container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/operator.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+      - name: Scan built migrainectl container image with Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          input: ${{ runner.temp }}/candidate/migrainectl.tar
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          trivyignores: .trivyignore
+          exit-code: '1'
+
+      - name: Verify candidate in a clean Kind cluster and smoke apply
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          hack/smoke-kind-candidate.sh "${{ runner.temp }}/candidate"

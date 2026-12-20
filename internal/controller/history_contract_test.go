@@ -59,6 +59,18 @@ func TestHistoryExtractScript_LeavesDownMigrationsOnDisk(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, rel, string(os.PathSeparator),
 		"migrations live under a version directory; a flat result means the layout changed")
+
+	// Extracted SQL files and directories must be readable by the non-root
+	// migraine container without being world-writable or unnecessarily
+	// executable.
+	require.NoError(t, filepath.Walk(dest, func(path string, info os.FileInfo, err error) error {
+		require.NoError(t, err)
+		require.Zero(t, info.Mode().Perm()&0o002, "path %s must not be world-writable", path)
+		if !info.IsDir() {
+			require.Zero(t, info.Mode().Perm()&0o111, "SQL file %s should not be executable", path)
+		}
+		return nil
+	}))
 }
 
 // No archive is a documented fallback, so extraction must not fail the pod.

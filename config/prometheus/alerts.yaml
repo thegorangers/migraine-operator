@@ -39,8 +39,10 @@ spec:
               Nothing has been terminated — the migration is still running.
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#a-migration-that-will-not-finish
 
-        # A failed migration may have applied part of its catalogue, so this
-        # needs a person regardless of whether a retry is coming.
+        # Phase=Failed covers both a failed migration Job (which may have
+        # applied part of its catalogue) and pre-Job tag-resolution errors from
+        # tagFrom/migrationTagFrom (ConfigMapNotFound, MigrationTagEmpty). The
+        # Ready reason tells them apart; both need a person before the next deploy.
         - alert: MigraineMigrationFailed
           expr: migraine_release_phase{phase="Failed"} == 1
           for: 5m
@@ -48,16 +50,24 @@ spec:
             severity: critical
           annotations:
             summary: >-
-              Migration for {{ $labels.namespace }}/{{ $labels.name }} failed
+              MigraineRelease {{ $labels.namespace }}/{{ $labels.name }} is in
+              Failed phase
             description: >-
-              The migration Job exited non-zero. Read migraine's own error
-              output in the Job logs, then check the migraine_revisions table
-              for partial-apply state before retrying.
+              Check the Ready condition's reason first. Reason=MigrationFailed:
+              the migration Job exited non-zero — read migraine's error output
+              in the Job logs, then check migraine_revisions and
+              migraine_repair_operations for partial-apply state before
+              retrying. Reason=ConfigMapNotFound or MigrationTagEmpty: the Job
+              was never created — fix the tagFrom/migrationTagFrom ConfigMap
+              written by CI. `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md#recovering-from-failed-state-v0100-automatic
 
-        # Pending well past the point where a Job should have been created
-        # means the release never got moving — a missing ConfigMap, an empty
-        # tag, an unschedulable pod.
+        # Sustained Pending after the first reconcile means a Job finished
+        # while desired inputs had already changed (Reason=MigrationQueued)
+        # and the follow-up Job has not started. Missing tagFrom/migrationTagFrom
+        # ConfigMaps or empty tags are Failed; a missing source.configMapRef
+        # leaves the previous phase unchanged (including Pending/MigrationQueued);
+        # unschedulable pods are Running (SchedulingStalled).
         - alert: MigraineReleaseStuckPending
           expr: migraine_release_phase{phase="Pending"} == 1
           for: 15m
@@ -69,7 +79,11 @@ spec:
               been Pending for 15 minutes
             description: >-
               No migration Job is running and the release has not reached
-              Applied. Read the Ready condition's reason —
+              Applied. Sustained Pending normally means Reason=MigrationQueued
+              (desired state changed while the previous Job ran); if the new
+              source.configMapRef is also missing or invalid, the reconcile
+              errors without updating status. Read the Ready condition's reason
+              and operator logs —
               `kubectl -n {{ $labels.namespace }} describe migrainerelease {{ $labels.name }}`.
             runbook_url: https://github.com/thegorangers/migraine-operator/blob/main/docs/troubleshooting.md
 

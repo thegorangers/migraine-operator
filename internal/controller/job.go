@@ -3,15 +3,18 @@ package controller
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 
-	migrav1alpha1 "github.com/thegorangers/migraine-operator/api/v1alpha1"
+	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // migrationJobName returns a deterministic Job name for (release, tag, migrationTag, migrationsHash, deployId).
@@ -26,9 +29,16 @@ import (
 // adopts the failed run made by the previous image and never retries with the
 // new one — a release then stays Failed across an upgrade until someone
 // deletes the Job by hand.
-func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, migraineImage string) string {
+//
+// For image-sourced catalogues, the resolved source identity (image + path)
+// is mixed in as well: changing the application image or directory while
+// keeping the same deploy tag must produce a distinct Job, never a no-op or
+// adoption of the previous catalogue's run.
+func migrationJobName(
+	releaseName, tag, migrationTag, migrationsHash, deployId, migraineImage, sourceIdentity string,
+) string {
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId, migraineImage)
+	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s", tag, migrationTag, migrationsHash, deployId, migraineImage, sourceIdentity)
 	short := hex.EncodeToString(h.Sum(nil))[:10]
 
 	prefix := fmt.Sprintf("%s-migrate-", releaseName)
@@ -37,6 +47,54 @@ func migrationJobName(releaseName, tag, migrationTag, migrationsHash, deployId, 
 		prefix = prefix[:maxLen-len(short)]
 	}
 	return prefix + short
+}
+
+// resolvedSourceIdentity returns the canonical identity of an image-sourced
+// catalogue. The default path is resolved so an unset path and "/migrations"
+// name the same source. ConfigMap sources return "" because their content
+// hash already participates directly in the Job identity.
+func resolvedSourceIdentity(src migrav1.SourceSpec) string {
+	if src.Image == "" {
+		return ""
+	}
+	sourcePath := src.Path
+	if sourcePath == "" {
+		sourcePath = defaultSourcePath
+	}
+	return fmt.Sprintf("image=%s|path=%s", src.Image, sourcePath)
+}
+
+const (
+	annotationRunFingerprint = "migraine.gorangers.dev/run-fingerprint"
+	releaseKind              = "MigraineRelease"
+)
+
+// migrationRunFingerprint returns the full SHA-256 identity of the resolved
+// inputs that name and configure a migration Job. Job names carry only a
+// 10-hex-character digest; the annotation keeps all 64 hex characters so a
+// name collision is caught before an unrelated Job is adopted.
+func migrationRunFingerprint(attempt migrav1.MigrationAttemptStatus) string {
+	// JSON field order is deterministic and length-delimited, so inputs that
+	// contain the separator characters used in migrationJobName cannot collide
+	// by shifting bytes across field boundaries.
+	payload, _ := json.Marshal(struct {
+		Tag            string `json:"tag"`
+		MigrationTag   string `json:"migrationTag"`
+		MigrationsHash string `json:"migrationsHash"`
+		DeployID       string `json:"deployId"`
+		MigraineImage  string `json:"migraineImage"`
+		SourceIdentity string `json:"sourceIdentity,omitempty"`
+	}{
+		Tag:            attempt.Tag,
+		MigrationTag:   attempt.MigrationTag,
+		MigrationsHash: attempt.MigrationsHash,
+		DeployID:       attempt.DeployID,
+		MigraineImage:  attempt.MigraineImage,
+		SourceIdentity: attempt.SourceIdentity,
+	})
+	sum := sha256.Sum256(payload)
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // defaultJobTTL is the fallback TTL applied when MigraineRelease.spec.jobTTLSecondsAfterFinished
@@ -86,7 +144,7 @@ func defaultInitResources() corev1.ResourceRequirements {
 // migrationResources merges spec.jobResources over the defaults per quantity.
 // Wholesale replacement would let someone who sets only a limit drop both
 // default requests and land the pod back in BestEffort without noticing.
-func migrationResources(release *migrav1alpha1.MigraineRelease) corev1.ResourceRequirements {
+func migrationResources(release *migrav1.MigraineRelease) corev1.ResourceRequirements {
 	out := defaultMigrationResources()
 	if release.Spec.JobResources == nil {
 		return out
@@ -131,6 +189,9 @@ const (
 	// defaultSourcePath is where an image-source catalogue lives inside the
 	// application image when spec.source.path is not set.
 	defaultSourcePath = "/migrations"
+	// busyboxInitImage is the multi-arch index digest of busybox:1.37, pinned so
+	// catalogue/history extraction never drifts on a mutable tag.
+	busyboxInitImage = "busybox:1.37@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028"
 	// yesFlag skips migraine's interactive confirmation: a Job has no one to
 	// answer it.
 	yesFlag = "--yes"
@@ -138,7 +199,48 @@ const (
 	applyCommand = "apply"
 	// migrationsVolumeName names the volume the catalogue is assembled in.
 	migrationsVolumeName = "migrations"
+	// migrationRunAsUser and migrationFSGroup give every container in the
+	// migration pod the same non-root identity. Application images commonly
+	// default to root, so the pod pins a non-root UID explicitly (restricted
+	// Pod Security requires runAsNonRoot regardless of the image's USER), and
+	// fsGroup makes kubelet grant the EmptyDir volumes group write access so
+	// the non-root init containers can populate them.
+	migrationRunAsUser int64 = 1000
+	migrationFSGroup   int64 = 2000
 )
+
+// migrationPodSecurityContext satisfies restricted Pod Security Standards
+// (seccomp RuntimeDefault, non-root execution) and lets the non-root init
+// containers write to the EmptyDir volumes through fsGroup.
+func migrationPodSecurityContext() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot:   new(true),
+		RunAsUser:      new(migrationRunAsUser),
+		FSGroup:        new(migrationFSGroup),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+}
+
+// migrationContainerSecurityContext applies to every init and main container:
+// no privilege escalation, no Linux capabilities, and a read-only root
+// filesystem. Only the EmptyDir catalogue/history volumes are writable.
+func migrationContainerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: new(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+		ReadOnlyRootFilesystem: new(true),
+	}
+}
+
+// normalizeCataloguePermissions makes extracted entries readable by group and
+// other without chmodding the EmptyDir mount point itself. Kubelet owns that
+// directory as root:<fsGroup>, so a non-root init container has write access
+// through the group but chmod on the mount root fails with EPERM.
+func normalizeCataloguePermissions(dir string) string {
+	return "find " + dir + " -mindepth 1 -exec chmod u=rwX,go=rX {} +"
+}
 
 // HistoryConfigMapName is the archive holding the catalogue that produced the
 // currently applied schema, keyed by its content hash.
@@ -203,8 +305,89 @@ func hashLabelValue(h string) string {
 	return h
 }
 
+// jobExecutionSpecMatches compares the execution-relevant Job/Pod fields that
+// buildMigrationJob owns against an existing same-name Job. Kubernetes injects
+// server defaults (dnsPolicy, schedulerName, terminationGracePeriodSeconds,
+// imagePullPolicy, terminationMessagePath) on readback, so comparing raw
+// PodSpec structs would reject legitimate AlreadyExists adoptions. Every
+// controller-configured field is compared with semantic equality so quantity
+// formatting differences (100m vs 0.1) and server defaults do not cause false
+// mismatches, while any altered image, command, args, env, volume, resource,
+// or security context fails closed.
+func jobExecutionSpecMatches(existing, expected *batchv1.Job) (bool, string) {
+	gotSpec, wantSpec := existing.Spec, expected.Spec
+	if !equality.Semantic.DeepEqual(gotSpec.BackoffLimit, wantSpec.BackoffLimit) {
+		return false, "backoffLimit"
+	}
+	if !equality.Semantic.DeepEqual(gotSpec.TTLSecondsAfterFinished, wantSpec.TTLSecondsAfterFinished) {
+		return false, "ttlSecondsAfterFinished"
+	}
+	if !equality.Semantic.DeepEqual(gotSpec.ActiveDeadlineSeconds, wantSpec.ActiveDeadlineSeconds) {
+		return false, "activeDeadlineSeconds"
+	}
+
+	gotPod, wantPod := gotSpec.Template.Spec, wantSpec.Template.Spec
+	if gotPod.RestartPolicy != wantPod.RestartPolicy {
+		return false, "pod.restartPolicy"
+	}
+	if !equality.Semantic.DeepEqual(gotPod.SecurityContext, wantPod.SecurityContext) {
+		return false, "pod.securityContext"
+	}
+	if !equality.Semantic.DeepEqual(gotPod.AutomountServiceAccountToken, wantPod.AutomountServiceAccountToken) {
+		return false, "pod.automountServiceAccountToken"
+	}
+	if !equality.Semantic.DeepEqual(nonEmptyPullSecrets(gotPod.ImagePullSecrets), nonEmptyPullSecrets(wantPod.ImagePullSecrets)) {
+		return false, "pod.imagePullSecrets"
+	}
+	if !migrationContainersMatch(gotPod.InitContainers, wantPod.InitContainers) {
+		return false, "pod.initContainers"
+	}
+	if !migrationContainersMatch(gotPod.Containers, wantPod.Containers) {
+		return false, "pod.containers"
+	}
+	if len(gotPod.Volumes) != len(wantPod.Volumes) {
+		return false, "pod.volumes"
+	}
+	for i := range wantPod.Volumes {
+		gotVol, wantVol := gotPod.Volumes[i], wantPod.Volumes[i]
+		if gotVol.Name != wantVol.Name ||
+			!equality.Semantic.DeepEqual(gotVol.ConfigMap, wantVol.ConfigMap) ||
+			!equality.Semantic.DeepEqual(gotVol.EmptyDir, wantVol.EmptyDir) {
+			return false, fmt.Sprintf("pod.volumes[%d]", i)
+		}
+	}
+	return true, ""
+}
+
+func nonEmptyPullSecrets(in []corev1.LocalObjectReference) []corev1.LocalObjectReference {
+	if len(in) == 0 {
+		return nil
+	}
+	return in
+}
+
+func migrationContainersMatch(got, want []corev1.Container) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		gc, wc := got[i], want[i]
+		if gc.Name != wc.Name ||
+			gc.Image != wc.Image ||
+			!equality.Semantic.DeepEqual(gc.Command, wc.Command) ||
+			!equality.Semantic.DeepEqual(gc.Args, wc.Args) ||
+			!equality.Semantic.DeepEqual(gc.Env, wc.Env) ||
+			!equality.Semantic.DeepEqual(gc.Resources, wc.Resources) ||
+			!equality.Semantic.DeepEqual(gc.SecurityContext, wc.SecurityContext) ||
+			!equality.Semantic.DeepEqual(gc.VolumeMounts, wc.VolumeMounts) {
+			return false
+		}
+	}
+	return true
+}
+
 func buildMigrationJob(
-	release *migrav1alpha1.MigraineRelease, migrationTag, jobName, historyHash string,
+	release *migrav1.MigraineRelease, migrationTag, jobName, historyHash string,
 ) *batchv1.Job {
 	backoffLimit := int32(0)
 
@@ -226,7 +409,9 @@ func buildMigrationJob(
 				VolumeSource: corev1.VolumeSource{
 					ConfigMap: &corev1.ConfigMapVolumeSource{
 						LocalObjectReference: corev1.LocalObjectReference{
-							Name: release.Spec.Source.ConfigMapRef.Name,
+							// Mount the immutable per-attempt snapshot created from
+							// the validated bytes, never the mutable source ConfigMap.
+							Name: sourceSnapshotConfigMapName(jobName),
 						},
 					},
 				},
@@ -239,11 +424,14 @@ func buildMigrationJob(
 			},
 		}
 		initContainers = []corev1.Container{{
-			Name:      "untar-migrations",
-			Resources: defaultInitResources(),
-			Image:     "busybox:1.37",
+			Name:            "untar-migrations",
+			Resources:       defaultInitResources(),
+			Image:           busyboxInitImage,
+			SecurityContext: migrationContainerSecurityContext(),
+			// Minimal read permissions (u=rwX,go=rX) let the non-root migraine
+			// container read the catalogue without leaving world-writable files.
 			Command: []string{"sh", "-c", "base64 -d /raw/" + migrationsTarKey + " | tar -xf - -C " + migrationsMountPath +
-				" && chmod -R 777 " + migrationsMountPath},
+				" && " + normalizeCataloguePermissions(migrationsMountPath)},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "migrations-raw", MountPath: "/raw", ReadOnly: true},
 				migrationsMount,
@@ -258,10 +446,14 @@ func buildMigrationJob(
 		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
 
 		initContainers = []corev1.Container{{
-			Name:         "copy-migrations",
-			Resources:    defaultInitResources(),
-			Image:        appImage,
-			Command:      []string{"cp", "-r", sourcePath, migrationsMountPath},
+			Name:            "copy-migrations",
+			Resources:       defaultInitResources(),
+			Image:           appImage,
+			SecurityContext: migrationContainerSecurityContext(),
+			// Copy the *contents* of sourcePath ("/.") rather than the
+			// directory itself: the EmptyDir mount point already exists, so
+			// copying the directory would nest it as /work/migrations/<base>.
+			Command:      []string{"cp", "-r", path.Clean(sourcePath) + "/.", migrationsMountPath},
 			VolumeMounts: []corev1.VolumeMount{migrationsMount},
 		}}
 		volumes = []corev1.Volume{{
@@ -298,7 +490,7 @@ func buildMigrationJob(
 						// rather than a failure — and the archive is
 						// legitimately absent on a first deploy, with history
 						// disabled, or after eviction.
-						Optional: ptr.To(true),
+						Optional: new(true),
 					},
 				},
 			},
@@ -316,11 +508,12 @@ func buildMigrationJob(
 		// The archive may be absent, so extraction must not fail the pod:
 		// missing history is a fallback, not an error.
 		initContainers = append(initContainers, corev1.Container{
-			Name:         "untar-history",
-			Resources:    defaultInitResources(),
-			Image:        "busybox:1.37",
-			Command:      []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
-			VolumeMounts: []corev1.VolumeMount{historyRawMount, historyMount},
+			Name:            "untar-history",
+			Resources:       defaultInitResources(),
+			Image:           busyboxInitImage,
+			SecurityContext: migrationContainerSecurityContext(),
+			Command:         []string{"sh", "-c", HistoryExtractScript(historyRawMountPath, historyMountPath)},
+			VolumeMounts:    []corev1.VolumeMount{historyRawMount, historyMount},
 		})
 
 		volumeMounts = append(volumeMounts, corev1.VolumeMount{
@@ -344,11 +537,11 @@ func buildMigrationJob(
 				labelRelease: release.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1alpha1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       releaseKind,
 				Name:       release.Name,
 				UID:        release.UID,
-				Controller: ptr.To(true),
+				Controller: new(true),
 			}},
 		},
 		Spec: batchv1.JobSpec{
@@ -362,12 +555,19 @@ func buildMigrationJob(
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
 					ImagePullSecrets: pullSecrets,
-					InitContainers:   initContainers,
+					SecurityContext:  migrationPodSecurityContext(),
+					// Migration pods never call the Kubernetes API: the DSN comes
+					// from a Secret-backed env var and the catalogue from volumes.
+					// Leave ServiceAccountName empty (default) and never mount a
+					// ServiceAccount token, even if a namespace sets one up.
+					AutomountServiceAccountToken: new(false),
+					InitContainers:               initContainers,
 					Containers: []corev1.Container{{
-						Name:      "migraine",
-						Resources: migrationResources(release),
-						Image:     release.Spec.MigraineImage,
-						Args:      buildMigraineArgs(migrationTag),
+						Name:            "migraine",
+						Resources:       migrationResources(release),
+						Image:           release.Spec.MigraineImage,
+						SecurityContext: migrationContainerSecurityContext(),
+						Args:            buildMigraineArgs(migrationTag),
 						Env: []corev1.EnvVar{{
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
@@ -386,6 +586,28 @@ func buildMigrationJob(
 			},
 		},
 	}
+}
+
+// jobOwnedByRelease reports whether the Job carries a controller owner
+// reference back to this exact MigraineRelease (matched by UID).
+func jobOwnedByRelease(job *batchv1.Job, release *migrav1.MigraineRelease) bool {
+	return controllerOwnedByRelease(job, release)
+}
+
+func controllerOwnedByRelease(obj metav1.Object, release *migrav1.MigraineRelease) bool {
+	owner := metav1.GetControllerOf(obj)
+	if owner == nil || owner.Kind != releaseKind || owner.UID != release.UID {
+		return false
+	}
+	// Jobs and catalogue archives created by pre-v1 releases (including
+	// v1.6.0, which wrote v1alpha1 owner references) must remain adoptable
+	// after the controller switches to the v1 storage version.
+	gv, err := schema.ParseGroupVersion(owner.APIVersion)
+	return err == nil &&
+		gv.Group == migrav1.GroupVersion.Group &&
+		(gv.Version == migrav1.GroupVersion.Version ||
+			gv.Version == "v1alpha1" ||
+			gv.Version == "v1beta1")
 }
 
 func buildMigraineArgs(migrationTag string) []string {
@@ -413,6 +635,6 @@ func HistoryExtractScript(rawDir, destDir string) string {
 
 	return "if [ -f " + archive + " ]; then " +
 		"base64 -d " + archive + " | tar -xf - -C " + destDir +
-		" && chmod -R 755 " + destDir + "; " +
+		" && " + normalizeCataloguePermissions(destDir) + "; " +
 		"else echo 'no archived catalogue mounted; rollback will use the recorded copy'; fi"
 }

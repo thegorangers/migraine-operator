@@ -1,10 +1,17 @@
 # Release process
 
 1. All changes since last tag have CHANGELOG.md entries under `[Unreleased]`.
-2. Move `[Unreleased]` → `[vX.Y.Z] - YYYY-MM-DD` in CHANGELOG.
-3. Commit + push to `main`.
-4. Tag: `git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`.
-5. `release.yml` auto-builds the operator image, publishes it to GHCR, **keyless-signs it with cosign**, and attaches a **signed SPDX SBOM attestation**.
+2. Run the local gates below on a clean checkout (`make test`, `make lint`,
+   `make verify-docs`, `make scan-secrets`, `make test-release-verification`,
+   `make release-dry-run`).
+3. Move `[Unreleased]` → `[vX.Y.Z] - YYYY-MM-DD` in CHANGELOG.
+4. Commit + push to `main` and wait for CI (tests, lint, secret scan, e2e).
+5. Tag: `git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`.
+6. `release.yml` builds and keyless-signs both images (`migraine-operator` and
+   `migrainectl`), attaches SPDX SBOM + SLSA provenance attestations, renders and
+   publishes the digest-pinned `dist/install.yaml`, and publishes signed
+   `checksums.txt` (covering `install.yaml` and the CLI archives) with a GitHub
+   artifact attestation.
 
 **No release on Friday.**
 
@@ -31,7 +38,17 @@ cosign verify-attestation \
   ghcr.io/thegorangers/migraine-operator:<tag>
 ```
 
-A non-zero exit from either command means the image is **not** a genuine release artifact — do not deploy it.
+Verify the SLSA v1 build-provenance attestation the same way
+(`--type slsaprovenance1`), and verify the `install.yaml` bundle before
+applying it: download `install.yaml` and `checksums.txt*`, check the Sigstore
+bundle (`checksums.txt.sigstore.json`) with `cosign verify-blob`, confirm
+`install.yaml` matches `checksums.txt`, and inspect that its image reference
+is pinned by the published `@sha256:` index digest. The complete copy-paste
+consumer procedure is in
+[`docs/release-verification.md`](docs/release-verification.md).
+
+A non-zero exit from any of these commands means the artifact is **not** a
+genuine release artifact — do not deploy it.
 
 ## Semver discipline
 
@@ -108,10 +125,11 @@ The operator owns the `migraine.gorangers.dev` CRD. Released versions:
 
 | Version | Status | Notes |
 | --- | --- | --- |
-| `v1alpha1` | served | Pre-v1.0 storage version. v1.0+ keeps it served for backward compatibility. |
-| `v1beta1` | served (storage from v1.0) | Hub version. All conversion goes through it. |
+| `v1` | served (storage + conversion hub from v2.0.0) | All conversion goes through `/convert` on the v1 hub. |
+| `v1beta1` | served (storage in v1.0–v1.6.x) | Kept for backward compatibility; round-trips through the v1 hub. |
+| `v1alpha1` | served (pre-v1.0 storage) | Kept for backward compatibility; round-trips through the v1 hub. |
 
-**Hard rule:** dropping a served version is a major-version bump. Removing `v1alpha1` is reserved for `v2.0`.
+**Hard rule:** changing the CRD storage version (as `v2.0.0` — first proposed as candidate `v2.0.0-rc.1` — does from `v1beta1` to `v1`) and dropping a served version are major-version bumps. Removing `v1alpha1` or `v1beta1` is reserved for a future major (`v3.0.0` or later); both spokes remain served throughout the Operator `v2` line. Validating and defaulting admission rules apply identically to all three served versions (`v1`, `v1alpha1`, `v1beta1`) via version-bridging webhook handlers. Once the CRD storage version is `v1`, rolling back the controller to `v1.6.0` is unsupported — see [`docs/upgrade.md`](docs/upgrade.md#4-rolling-back-the-operator). The full pairing matrix is in [`docs/compatibility.md`](docs/compatibility.md).
 
 ## Webhook serving cert (operator-managed from v1.1)
 
@@ -124,26 +142,48 @@ The release pipeline does **not** validate cluster-side webhook readiness. Verif
 
 1. Apply the new kustomize bundle to a fresh kind cluster (no cert-manager needed).
 2. Confirm `webhook-server-cert` Secret is populated within 30s of the pod becoming Ready and the CRD's `spec.conversion.webhook.clientConfig.caBundle` field is non-empty.
-3. `kubectl get migrainerelease/<existing-object> -o yaml --output-version=migraine.gorangers.dev/v1beta1` returns a well-formed object.
-4. Force a reconcile and verify the operator handles both served versions transparently.
+3. Read an existing object back through each served version (`--output-version=migraine.gorangers.dev/v1`, `.../v1beta1`, and `.../v1alpha1`) and confirm lossless round-tripping, plus defaulting and validation rejection on every version.
+4. Force a reconcile and verify the operator handles all three served versions transparently.
 
 If any of these fail — block the release.
 
 ## Release checklist (pre-tag)
 
-- [ ] CI green on `main` (test + e2e + lint)
+- [ ] CI green on `main` (test + e2e + lint + Gitleaks secret scan)
+- [ ] `make verify-docs`, `make scan-secrets`, and `make test-gitleaks` pass on the tagged tree
 - [ ] CHANGELOG `[Unreleased]` section non-empty and accurate
 - [ ] If webhook code changed → manual webhook smoke per section above
-- [ ] If CRD schema changed → conversion round-trip test pass, CHANGELOG upgrade notes written
+- [ ] If CRD schema changed → conversion round-trip and multi-version admission tests pass, CHANGELOG upgrade notes written
 - [ ] If breaking change → major version bump + migration guide
+- [ ] License headers (`hack/boilerplate.go.txt`, Apache-2.0) and OCI license labels still match the `LICENSE` file
 
 ## Release-candidate flow (for v1.0+)
 
-For major releases, cut an `rcN` tag first:
+For major or production-boundary releases, cut a `-rc.N` tag first (the
+current proposal for the CRD `v1` storage release is **`v2.0.0-rc.1`**):
 
 ```bash
-git tag -a v1.0.0-rc1 -m "v1.0.0-rc1"
-git push origin v1.0.0-rc1
+git tag -a v2.0.0-rc.1 -m "v2.0.0-rc.1"
+git push origin v2.0.0-rc.1
 ```
 
-Run the smoke test against the rc image in a development cluster. If clean — tag `v1.0.0`. If not — patch, cut `rc2`, repeat.
+Before tagging, run the local gates on a clean checkout:
+
+```bash
+make verify-docs                 # docs links, examples, make targets, CI secret-scan wiring
+make scan-secrets                # full-history (--all) + current-tree Gitleaks scan (redacted)
+make test-gitleaks               # negative secret-detection fixtures
+make test-release-verification   # positive + negative candidate fixtures
+make release-dry-run             # builds, signs (ephemeral key), and verifies locally; pushes nothing
+```
+
+On CI, the `verify-candidate` job enforces that the pushed tag matches the
+exact commit, runs the dry-run, Gitleaks, govulncheck, and Trivy before any
+registry or GitHub release write happens. On pull requests, `test.yml` also
+applies the digest-pinned candidate bundle in an isolated Kind cluster
+(`hack/smoke-kind-candidate.sh`); after publication, `release-verify.yml`
+re-checks the pushed image signatures, SLSA/SPDX attestations, signed
+`checksums.txt`, and the digest pin in the published `install.yaml`. Run the
+rc bundle in a development cluster with a verified PostgreSQL backup. If
+clean — tag `vX.Y.Z`. If not — patch, cut `vX.Y.Z-rc.2`, repeat. Release
+candidates never move `:latest` and never downgrade the CRD storage version.
