@@ -256,6 +256,14 @@ while the default full suite is not extended by the 31-minute wait.
 
 ### Reproducing the focused runs
 
+GitHub Actions uses `test/e2e/testdata/performance-budgets-ci.json` for shared
+runners. The first full remote run measured image-source mean reconcile latency
+of 20.38 ms against the local 20 ms budget, while schema and completeness checks
+passed. The CI-only image latency budget is 35 ms, derived as 1.5 times that worst
+observation and rounded up to 5 ms. Duration and ConfigMap budgets are unchanged.
+Subsequent CI runs must recalibrate this file from observed shared-runner data;
+the local 20-core baseline remains unchanged.
+
 ```bash
 # Scale + short long-migration observability (fits the normal suite):
 make test-e2e KIND=./bin/kind MIGRAINE_CLI_ROOT=/path/to/migraine \

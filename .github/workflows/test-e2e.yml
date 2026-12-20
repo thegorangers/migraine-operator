@@ -99,6 +99,9 @@ jobs:
       - name: Running Test e2e (subject-matter, HA rotation, v1.6.0 upgrade, and joint PostgreSQL flows)
         env:
           MIGRAINE_CLI_ROOT: ${{ github.workspace }}/.ci/migraine-cli
+          # Shared CI runners need a separately measured latency budget. Local
+          # 20-core MAD budgets remain in performance-budgets.json.
+          E2E_PERF_BUDGET_FILE: test/e2e/testdata/performance-budgets-ci.json
         run: make test-e2e
 
       - name: Clean up Kind cluster on failure
