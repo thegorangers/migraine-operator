@@ -48,8 +48,8 @@ import (
 
 const (
 	defaultOperatorImage = "example.com/migraine-operator:v0.0.1"
-	defaultMigraineImage = "migraine-e2e-cli:51962d1"
-	requiredCLIRevision  = "51962d140953db704f90049b92f385fc0f3da541"
+	defaultMigraineImage = "migraine-e2e-cli:5f16242"
+	requiredCLIRevision  = "5f16242f35df3bdd24fac4e87f68a05d0fd24933"
 	ociRevisionLabel     = "org.opencontainers.image.revision"
 	migraineDSNKey       = "dsn"
 	releaseKindMigraine  = "MigraineRelease"
