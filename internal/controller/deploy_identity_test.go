@@ -346,6 +346,30 @@ func TestReconcile_AdoptsExpectedJobWithAPIServerDefaults(t *testing.T) {
 	assert.Equal(t, existing.UID, updated.Status.ObservedJobUID)
 }
 
+func TestJobExecutionSpecMatchesConfigMapDefaultMode(t *testing.T) {
+	want := expectedJobWithServerDefaults(t, newTestRelease())
+	want.Spec.Template.Spec.Volumes = []corev1.Volume{{
+		Name: "migrations-raw",
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "snapshot"},
+		}},
+	}}
+	got := want.DeepCopy()
+	configMap := got.Spec.Template.Spec.Volumes[0].ConfigMap
+	configMap.DefaultMode = new(corev1.ConfigMapVolumeSourceDefaultMode)
+	match, reason := jobExecutionSpecMatches(got, want)
+	assert.True(t, match, reason)
+
+	configMap.DefaultMode = new(int32(0600))
+	match, _ = jobExecutionSpecMatches(got, want)
+	assert.False(t, match)
+
+	configMap.DefaultMode = new(corev1.ConfigMapVolumeSourceDefaultMode)
+	configMap.Name = "different-snapshot"
+	match, _ = jobExecutionSpecMatches(got, want)
+	assert.False(t, match)
+}
+
 func TestReconcile_RefusesAdoptionOnAlteredPodSpec(t *testing.T) {
 	release := newTestRelease()
 	release.Finalizers = []string{migrationFinalizer}
