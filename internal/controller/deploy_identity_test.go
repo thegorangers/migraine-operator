@@ -349,7 +349,7 @@ func TestReconcile_AdoptsExpectedJobWithAPIServerDefaults(t *testing.T) {
 func TestJobExecutionSpecMatchesConfigMapDefaultMode(t *testing.T) {
 	want := expectedJobWithServerDefaults(t, newTestRelease())
 	want.Spec.Template.Spec.Volumes = []corev1.Volume{{
-		Name: "migrations-raw",
+		Name: "snapshot-volume",
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 			LocalObjectReference: corev1.LocalObjectReference{Name: "snapshot"},
 		}},
