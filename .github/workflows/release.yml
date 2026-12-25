@@ -109,7 +109,7 @@ jobs:
         run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
 
       - name: Upload dry-run candidate bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: release-candidate-dry-run
           path: |
