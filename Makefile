@@ -100,9 +100,9 @@ scan-deps: govulncheck ## Scan Go dependencies and source for known vulnerabilit
 # - CERT_MANAGER_INSTALL_SKIP=true
 KIND_CLUSTER ?= migraine-operator-test-e2e
 OPERATOR_IMG ?= example.com/migraine-operator:v0.0.1
-MIGRAINE_IMG ?= migraine-e2e-cli:51962d1
+MIGRAINE_IMG ?= migraine-e2e-cli:5f16242
 MIGRAINE_CLI_ROOT ?=
-MIGRAINE_CLI_REF ?= 51962d140953db704f90049b92f385fc0f3da541
+MIGRAINE_CLI_REF ?= 5f16242f35df3bdd24fac4e87f68a05d0fd24933
 E2E_FOCUS ?=
 
 .PHONY: setup-test-e2e
