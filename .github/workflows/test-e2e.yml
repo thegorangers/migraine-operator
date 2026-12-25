@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Clone the code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # upgrade_test.go builds the baseline from `git archive v1.6.0`.
           # actions/checkout defaults to fetch-depth: 1 without tags, which
@@ -49,7 +49,7 @@ jobs:
           fi
 
       - name: Checkout pinned migraine CLI source
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: thegorangers/migraine
           ref: 5f16242f35df3bdd24fac4e87f68a05d0fd24933 # v2.0.0-rc.2
