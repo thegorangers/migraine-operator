@@ -63,7 +63,7 @@ jobs:
         run: git fetch --no-tags --depth=1 origin tag v1.3.0
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
