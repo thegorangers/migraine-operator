@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: thegorangers/migraine
-          ref: 51962d140953db704f90049b92f385fc0f3da541
+          ref: 5f16242f35df3bdd24fac4e87f68a05d0fd24933 # v2.0.0-rc.2
           path: .ci/migraine-cli
           token: ${{ secrets.MIGRAINE_READ_TOKEN }}
 

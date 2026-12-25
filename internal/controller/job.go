@@ -350,13 +350,20 @@ func jobExecutionSpecMatches(existing, expected *batchv1.Job) (bool, string) {
 	}
 	for i := range wantPod.Volumes {
 		gotVol, wantVol := gotPod.Volumes[i], wantPod.Volumes[i]
-		if gotVol.Name != wantVol.Name ||
-			!equality.Semantic.DeepEqual(gotVol.ConfigMap, wantVol.ConfigMap) ||
-			!equality.Semantic.DeepEqual(gotVol.EmptyDir, wantVol.EmptyDir) {
+		if !equality.Semantic.DeepEqual(volumeWithDefaults(gotVol), volumeWithDefaults(wantVol)) {
 			return false, fmt.Sprintf("pod.volumes[%d]", i)
 		}
 	}
 	return true, ""
+}
+
+func volumeWithDefaults(volume corev1.Volume) corev1.Volume {
+	if volume.ConfigMap != nil && volume.ConfigMap.DefaultMode == nil {
+		configMap := *volume.ConfigMap
+		configMap.DefaultMode = new(corev1.ConfigMapVolumeSourceDefaultMode)
+		volume.ConfigMap = &configMap
+	}
+	return volume
 }
 
 func nonEmptyPullSecrets(in []corev1.LocalObjectReference) []corev1.LocalObjectReference {
