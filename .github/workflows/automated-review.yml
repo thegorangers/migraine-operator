@@ -1,0 +1,39 @@
+name: Automated review
+
+# Least-privilege GitHub App reviewer. Runs only from the trusted default
+# branch on workflow_run completion; never checks out or executes PR code.
+on:
+  workflow_run:
+    workflows: ["Tests", "Lint", "Secret scan", "E2E Tests"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automated-review-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Evaluate pull request and approve when eligible
+        env:
+          REVIEW_APP_ID: ${{ vars.REVIEW_APP_ID }}
+          REVIEW_APP_PRIVATE_KEY: ${{ secrets.REVIEW_APP_PRIVATE_KEY }}
+          REVIEW_APPROVERS: ${{ vars.REVIEW_APPROVERS }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: python3 scripts/automated_review.py
