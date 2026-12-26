@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Clone the code (full history)
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # Required so --log-opts="--all" covers every commit on the PR/push
           # rather than only the tip of a shallow checkout.
