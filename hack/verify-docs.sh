@@ -214,17 +214,11 @@ grep -qF -- '--redact=100' hack/scan-secrets.sh || fail "hack/scan-secrets.sh mu
 grep -qF -- '--log-opts="--all"' hack/scan-secrets.sh || fail "hack/scan-secrets.sh must default to full-history --all"
 grep -qF 'test-gitleaks.sh' Makefile || fail "Makefile must run Gitleaks negative fixtures"
 
-# 8b. Private cross-repo e2e checkout must use secrets.MIGRAINE_READ_TOKEN with
-#     a fail-fast guard before checkout (never silently skip e2e).
+# 8b. Dependabot E2E must be able to fetch the public CLI without a PAT.
 e2e_wf=.github/workflows/test-e2e.yml
-token_guard_line=$(grep -n 'Require MIGRAINE_READ_TOKEN' "$e2e_wf" | head -n1 | cut -d: -f1 || true)
-cli_checkout_line=$(grep -n 'Checkout pinned migraine CLI source' "$e2e_wf" | head -n1 | cut -d: -f1 || true)
-[[ -n "$token_guard_line" && -n "$cli_checkout_line" && "$token_guard_line" -lt "$cli_checkout_line" ]] \
-  || fail "$e2e_wf must fail fast on missing MIGRAINE_READ_TOKEN before checking out the private CLI"
-grep -qF 'token: ${{ secrets.MIGRAINE_READ_TOKEN }}' "$e2e_wf" \
-  || fail "$e2e_wf must pass secrets.MIGRAINE_READ_TOKEN to the private migraine checkout"
-grep -qF 'MIGRAINE_READ_TOKEN' CONTRIBUTING.md \
-  || fail "CONTRIBUTING.md must document maintainer setup of the MIGRAINE_READ_TOKEN secret"
+if grep -qF 'MIGRAINE_READ_TOKEN' "$e2e_wf"; then
+  fail "$e2e_wf must not require a PAT for the public CLI checkout"
+fi
 
 # 8c. Trivy misconfig scanning runs on rendered production overlays, not raw
 #     Kustomize patch fragments; the narrow KSV-0114 policy is tested in CI.
