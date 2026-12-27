@@ -90,7 +90,7 @@ jobs:
           fi
 
       - name: Install ko and cosign (pinned)
-        uses: ko-build/setup-ko@v0.9
+        uses: ko-build/setup-ko@v0.10
         with:
           version: v0.19.2
 
@@ -184,7 +184,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install ko
-        uses: ko-build/setup-ko@v0.9
+        uses: ko-build/setup-ko@v0.10
         with:
           version: v0.19.2
 
