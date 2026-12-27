@@ -134,9 +134,10 @@ ENTRYPOINT ["/manager"]
 		Expect(os.WriteFile(filepath.Join(fixturesDir, "slow.sh"), []byte(`#!/bin/sh
 set -eu
 [ -s /work/migrations/changelog.yml ] || { echo "missing changelog"; exit 1; }
-# Stay Running past failed-history setup (~15s) and leader handover.
-sleep 50
-echo "slow migration finished"
+# Wait for the test to verify the original Job across the storage upgrade.
+trap 'echo "slow migration finished"; exit 0' USR1
+echo "waiting for upgrade test signal"
+while true; do sleep 1; done
 `), 0o644)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(fixturesDir, "fail.sh"), []byte("#!/bin/sh\necho 'intentional migration failure'\nexit 1\n"), 0o644)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(fixturesDir, "Dockerfile"), []byte(`FROM alpine:3.21
@@ -325,7 +326,7 @@ spec:
 
 		// Wait for the active beta Job to exist via the native Batch API (no
 		// conversion webhook in the polling path), then snapshot the pre-upgrade
-		// state; the 50s fixture keeps it Running across the candidate rollout.
+		// state; the fixture waits for an explicit signal across the rollout.
 		Eventually(func(g Gomega) {
 			out, err := utils.Run(exec.Command("kubectl", "get", "jobs", "-n", namespace,
 				"-l", "migraine.gorangers.dev/release=upgrade-beta",
@@ -362,7 +363,10 @@ spec:
 		}, 90*time.Second, 2*time.Second).Should(Succeed())
 
 		alphaBefore = captureRelease(NewGomega(Fail), "upgrade-alpha", "v1alpha1")
-		betaBefore = captureRelease(NewGomega(Fail), "upgrade-beta", "v1beta1")
+		Eventually(func(g Gomega) {
+			betaBefore = captureRelease(g, "upgrade-beta", "v1beta1")
+			g.Expect(betaBefore.Status["phase"]).To(Equal("Running"))
+		}, 30*time.Second, 2*time.Second).Should(Succeed())
 		failedLegacy := captureRelease(NewGomega(Fail), "upgrade-failed", "v1alpha1")
 		Expect(failedLegacy.UID).NotTo(BeEmpty())
 		// v1.6.0 records the attempted tag in CurrentTag even on failure;
@@ -417,8 +421,27 @@ spec:
 		}, 30*time.Second, 2*time.Second).Should(Succeed())
 
 		By("verifying the candidate v1 controller finishes the in-flight v1beta1 Job")
+		finishFixtureJob := func(name string) error {
+			logs, err := utils.Run(exec.Command("kubectl", "logs", "job/"+name, "-n", namespace, "-c", "migraine"))
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(logs, "waiting for upgrade test signal") {
+				return fmt.Errorf("fixture Job %s is not ready for the completion signal", name)
+			}
+			_, err = utils.Run(exec.Command("kubectl", "exec", "job/"+name, "-n", namespace, "-c", "migraine", "--", "sh", "-c", "kill -USR1 1"))
+			return err
+		}
+		Eventually(func() error { return finishFixtureJob(betaBefore.JobName) }, 30*time.Second, 2*time.Second).Should(Succeed())
 		Eventually(func(g Gomega) {
-			g.Expect(jsonpath(g, "migrainerelease", "upgrade-beta", "{.status.phase}")).To(Equal("Applied"))
+			phase := jsonpath(g, "migrainerelease", "upgrade-beta", "{.status.phase}")
+			if phase == "Running" {
+				name := jsonpath(g, "migrainerelease", "upgrade-beta", "{.status.jobName}")
+				if name != betaBefore.JobName && name != "" {
+					g.Expect(finishFixtureJob(name)).To(Succeed())
+				}
+			}
+			g.Expect(phase).To(Equal("Applied"))
 			g.Expect(jsonpath(g, "migrainerelease", "upgrade-beta", "{.status.currentTag}")).To(Equal("v0.0.1"))
 			g.Expect(jsonpath(g, "migrainerelease", "upgrade-beta", "{.status.attempt.tag}")).To(Equal("v0.0.1"))
 		}, 2*time.Minute, 2*time.Second).Should(Succeed())
@@ -428,9 +451,8 @@ spec:
 			Expect(jsonpath(NewGomega(Fail), "job", appliedBeta.JobName, "{.metadata.uid}")).To(Equal(betaBefore.JobUID),
 				"in-flight Job must keep its UID across the upgrade")
 		} else {
-			// If the legacy v1.6.0 Job finished before the candidate won the
-			// leader lease, the legacy-attempt guard replaces the terminal Job
-			// (unknown inputs) and re-runs under a recorded Attempt snapshot.
+			// The legacy-attempt guard can replace the terminal Job once its
+			// unknown inputs prevent attributing its outcome to current desired.
 			Expect(appliedBeta.Status["attempt"]).NotTo(BeNil(), "replacement run must record status.attempt")
 			Expect(jsonpath(NewGomega(Fail), "job", appliedBeta.JobName, "{.status.succeeded}")).To(Equal("1"))
 		}
