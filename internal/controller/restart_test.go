@@ -9,7 +9,6 @@ import (
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	batchv1 "k8s.io/api/batch/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -25,13 +24,11 @@ import (
 func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 	release := newTestRelease()
 	existingJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-abc",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-running"),
-			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
-		},
-		Status: batchv1.JobStatus{
+		Name:      "test-migrations-migrate-abc",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-running"),
+		Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
+		Status:    batchv1.JobStatus{
 			// No completion conditions, no Failed — Job is still running.
 		},
 	}
@@ -55,7 +52,7 @@ func TestReconcile_RestartMidJob_AdoptsExistingJob(t *testing.T) {
 		Recorder: events.NewFakeRecorder(10),
 	}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 	res, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
 	assert.Greater(t, res.RequeueAfter.Nanoseconds(), int64(0),
@@ -100,7 +97,7 @@ func TestReconcile_RestartMidJob_RecreatesIfJobMissing(t *testing.T) {
 		Recorder: events.NewFakeRecorder(10),
 	}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 	res, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
 	assert.Greater(t, res.RequeueAfter.Nanoseconds(), int64(0),

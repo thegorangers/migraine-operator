@@ -16,14 +16,12 @@ import (
 
 func archiveOfAge(release *migrav1.MigraineRelease, name, hash string, age time.Duration) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			Namespace:         release.Namespace,
-			CreationTimestamp: metav1.NewTime(time.Now().Add(-age)),
-			Labels: map[string]string{
-				labelRelease: release.Name,
-				labelHash:    hashLabelValue(hash),
-			},
+		Name:              name,
+		Namespace:         release.Namespace,
+		CreationTimestamp: metav1.NewTime(time.Now().Add(-age)),
+		Labels: map[string]string{
+			labelRelease: release.Name,
+			labelHash:    hashLabelValue(hash),
 		},
 		Data: map[string]string{migrationsTarKey: "payload"},
 	}

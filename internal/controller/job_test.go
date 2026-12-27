@@ -15,16 +15,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func newTestRelease() *migrav1.MigraineRelease {
 	return &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations",
-			Namespace: "production",
-			UID:       "test-uid-123",
-		},
+		Name:      "test-migrations",
+		Namespace: "production",
+		UID:       "test-uid-123",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.2.0",
 			Source: migrav1.SourceSpec{
@@ -97,11 +94,9 @@ func TestBuildMigrationJob_ImageSource(t *testing.T) {
 
 func TestBuildMigrationJob_ConfigMapSource(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cm",
-			Namespace: "default",
-			UID:       "uid-cm",
-		},
+		Name:      "test-cm",
+		Namespace: "default",
+		UID:       "uid-cm",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v2.0.0",
 			Source: migrav1.SourceSpec{

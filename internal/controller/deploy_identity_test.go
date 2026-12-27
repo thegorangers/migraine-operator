@@ -51,8 +51,8 @@ func TestResolveDeployID_FailsClosedOnMissingOrEmptyKey(t *testing.T) {
 
 	// Configured but the key is absent -> error.
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: release.Namespace},
-		Data:       map[string]string{"other": "x"},
+		Name: "ci-deploy", Namespace: release.Namespace,
+		Data: map[string]string{"other": "x"},
 	}
 	cl = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cm).Build()
 	_, err = resolveDeployID(context.Background(), cl, release)
@@ -78,18 +78,16 @@ func failedReleaseWithDeployID() (*migrav1.MigraineRelease, *batchv1.Job) {
 	}
 	jobName := migrationJobName(release.Name, release.Spec.Tag, "", "", "pipe-1-job-1", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source))
 	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: release.Namespace,
-			UID:       types.UID("failed-job-uid"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       releaseKind,
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      jobName,
+		Namespace: release.Namespace,
+		UID:       types.UID("failed-job-uid"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       releaseKind,
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:   migrav1.PhaseFailed,
@@ -121,12 +119,12 @@ func TestReconcile_FailedDeployIDConfigMapErrorOrEmptyKeyFailsClosed(t *testing.
 		{name: "transient read error", readErr: transientErr},
 		{name: "configmap missing"},
 		{name: "key missing", cm: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: "production"},
-			Data:       map[string]string{"other": "x"},
+			Name: "ci-deploy", Namespace: "production",
+			Data: map[string]string{"other": "x"},
 		}},
 		{name: "key empty", cm: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: "production"},
-			Data:       map[string]string{"deployId": ""},
+			Name: "ci-deploy", Namespace: "production",
+			Data: map[string]string{"deployId": ""},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,8 +166,8 @@ func TestReconcile_RunningDeployIDResolutionFailureDoesNotRecreateDeletedJob(t *
 
 	// The active Job is gone; deployIdFrom now resolves empty.
 	emptyCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: release.Namespace},
-		Data:       map[string]string{"deployId": ""},
+		Name: "ci-deploy", Namespace: release.Namespace,
+		Data: map[string]string{"deployId": ""},
 	}
 	r, cl := newReconciler(release, emptyCM)
 
@@ -350,9 +348,9 @@ func TestJobExecutionSpecMatchesConfigMapDefaultMode(t *testing.T) {
 	want := expectedJobWithServerDefaults(t, newTestRelease())
 	want.Spec.Template.Spec.Volumes = []corev1.Volume{{
 		Name: "snapshot-volume",
-		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: "snapshot"},
-		}},
+		ConfigMap: &corev1.ConfigMapVolumeSource{
+			Name: "snapshot",
+		},
 	}}
 	got := want.DeepCopy()
 	configMap := got.Spec.Template.Spec.Volumes[0].ConfigMap

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -45,7 +44,7 @@ func TestNamespacedWatchScope(t *testing.T) {
 
 	for _, ns := range []string{"watched-ns", "unwatched-ns", "operator-ns"} {
 		require.NoError(t, admin.Create(ctx, &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{Name: ns},
+			Name: ns,
 		}))
 	}
 
@@ -54,7 +53,7 @@ func TestNamespacedWatchScope(t *testing.T) {
 		{name: "outside", ns: "unwatched-ns"},
 	} {
 		require.NoError(t, admin.Create(ctx, &migrainev1.MigraineRelease{
-			ObjectMeta: metav1.ObjectMeta{Name: tc.name, Namespace: tc.ns},
+			Name: tc.name, Namespace: tc.ns,
 			Spec: migrainev1.MigraineReleaseSpec{
 				Tag: "v1.0.0",
 				Source: migrainev1.SourceSpec{
@@ -128,8 +127,8 @@ func TestNamespacedWatchScope(t *testing.T) {
 	// certificate bootstrap (cmd/main.go ensureWebhookCert) talks to the API
 	// server directly so cert Secret access still succeeds there.
 	certSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "migraine-operator-webhook-server-cert", Namespace: "operator-ns"},
-		Data:       map[string][]byte{"ca.crt": []byte("test-ca")},
+		Name: "migraine-operator-webhook-server-cert", Namespace: "operator-ns",
+		Data: map[string][]byte{"ca.crt": []byte("test-ca")},
 	}
 	require.NoError(t, admin.Create(ctx, certSecret))
 	gotCert := &corev1.Secret{}

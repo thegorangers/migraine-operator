@@ -60,18 +60,18 @@ func TestPodSchedulingStalled(t *testing.T) {
 		{"empty list", nil, false},
 		{
 			"fresh Pending no statuses, under threshold",
-			[]corev1.Pod{{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: now}, Status: corev1.PodStatus{Phase: corev1.PodPending}}},
+			[]corev1.Pod{{CreationTimestamp: now, Status: corev1.PodStatus{Phase: corev1.PodPending}}},
 			false,
 		},
 		{
 			"old Pending no statuses, over threshold",
-			[]corev1.Pod{{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: old}, Status: corev1.PodStatus{Phase: corev1.PodPending}}},
+			[]corev1.Pod{{CreationTimestamp: old, Status: corev1.PodStatus{Phase: corev1.PodPending}}},
 			true,
 		},
 		{
 			"old Pending WITH ContainerStatuses (= pulling, not scheduling)",
 			[]corev1.Pod{{
-				ObjectMeta: metav1.ObjectMeta{CreationTimestamp: old},
+				CreationTimestamp: old,
 				Status: corev1.PodStatus{
 					Phase:             corev1.PodPending,
 					ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}},
@@ -81,7 +81,7 @@ func TestPodSchedulingStalled(t *testing.T) {
 		},
 		{
 			"Running phase",
-			[]corev1.Pod{{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: old}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}},
+			[]corev1.Pod{{CreationTimestamp: old, Status: corev1.PodStatus{Phase: corev1.PodRunning}}},
 			false,
 		},
 	}

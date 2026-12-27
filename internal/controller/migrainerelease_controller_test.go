@@ -49,10 +49,8 @@ func TestReconcile_NewRelease_CreatesJob(t *testing.T) {
 	}
 
 	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      release.Name,
-			Namespace: release.Namespace,
-		},
+		Name:      release.Name,
+		Namespace: release.Namespace,
 	}
 
 	result, err := r.Reconcile(context.Background(), req)
@@ -108,7 +106,7 @@ func TestReconcile_RaceStaleCache_AdoptsExistingJob(t *testing.T) {
 	}
 
 	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace},
+		Name: release.Name, Namespace: release.Namespace,
 	})
 	require.NoError(t, err)
 
@@ -162,10 +160,8 @@ func TestReconcile_TagMatchesCurrent_NoOp(t *testing.T) {
 	}
 
 	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      release.Name,
-			Namespace: release.Namespace,
-		},
+		Name:      release.Name,
+		Namespace: release.Namespace,
 	}
 
 	result, err := r.Reconcile(context.Background(), req)
@@ -193,10 +189,8 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 	}
 
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-xyz",
-			Namespace: release.Namespace,
-		},
+		Name:      "test-migrations-migrate-xyz",
+		Namespace: release.Namespace,
 		Status: batchv1.JobStatus{
 			Succeeded: 1,
 			Conditions: []batchv1.JobCondition{
@@ -223,10 +217,8 @@ func TestReconcile_JobSucceeded_UpdatesStatus(t *testing.T) {
 	}
 
 	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      release.Name,
-			Namespace: release.Namespace,
-		},
+		Name:      release.Name,
+		Namespace: release.Namespace,
 	}
 
 	result, err := r.Reconcile(context.Background(), req)
@@ -253,10 +245,8 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	}
 
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-fail",
-			Namespace: release.Namespace,
-		},
+		Name:      "test-migrations-migrate-fail",
+		Namespace: release.Namespace,
 		Status: batchv1.JobStatus{
 			Failed: 1,
 			Conditions: []batchv1.JobCondition{
@@ -283,10 +273,8 @@ func TestReconcile_JobFailed_SetsFailedPhase(t *testing.T) {
 	}
 
 	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      release.Name,
-			Namespace: release.Namespace,
-		},
+		Name:      release.Name,
+		Namespace: release.Namespace,
 	}
 
 	result, err := r.Reconcile(context.Background(), req)
@@ -317,10 +305,8 @@ func TestReconcile_NotFound_NoError(t *testing.T) {
 	}
 
 	req := ctrl.Request{
-		NamespacedName: types.NamespacedName{
-			Name:      "nonexistent",
-			Namespace: "default",
-		},
+		Name:      "nonexistent",
+		Namespace: "default",
 	}
 
 	result, err := r.Reconcile(context.Background(), req)
@@ -330,11 +316,9 @@ func TestReconcile_NotFound_NoError(t *testing.T) {
 
 func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-tagfrom",
-			Namespace: "default",
-			UID:       "uid-tagfrom",
-		},
+		Name:      "test-tagfrom",
+		Namespace: "default",
+		UID:       "uid-tagfrom",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -353,8 +337,8 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
-		Data:       map[string]string{"tag": "v3.0.0"},
+		Name: "svc-image", Namespace: "default",
+		Data: map[string]string{"tag": "v3.0.0"},
 	}
 
 	scheme := newScheme()
@@ -367,7 +351,7 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-tagfrom", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-tagfrom", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -389,11 +373,9 @@ func TestReconcile_TagFrom_ConfigMap(t *testing.T) {
 
 func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-tagfrom-missing",
-			Namespace: "default",
-			UID:       "uid-missing",
-		},
+		Name:      "test-tagfrom-missing",
+		Namespace: "default",
+		UID:       "uid-missing",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -416,7 +398,7 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-tagfrom-missing", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-tagfrom-missing", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	// An unresolvable tag reaches the workqueue as an error so the rate
@@ -433,11 +415,9 @@ func TestReconcile_TagFrom_ConfigMapMissing(t *testing.T) {
 
 func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-cm-source",
-			Namespace: "default",
-			UID:       "uid-cm-source",
-		},
+		Name:      "test-cm-source",
+		Namespace: "default",
+		UID:       "uid-cm-source",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
 			Source: migrav1.SourceSpec{
@@ -450,7 +430,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 		},
 	}
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Name: "svc-migrations", Namespace: "default",
 		Data: map[string]string{
 			migrationsTarKey:          validTestArchive(t),
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
@@ -468,7 +448,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-cm-source", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-cm-source", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -495,7 +475,7 @@ func TestReconcile_ConfigMapSource_UntarInitContainer(t *testing.T) {
 
 func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Name: "svc-migrations", Namespace: "default",
 		Data: map[string]string{
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
 		},
@@ -505,11 +485,9 @@ func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
 	expectedHash := hashConfigMapData(migrationsCM.Data)
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-skip",
-			Namespace: "default",
-			UID:       "uid-skip",
-		},
+		Name:      "test-skip",
+		Namespace: "default",
+		UID:       "uid-skip",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
 			Source: migrav1.SourceSpec{
@@ -537,7 +515,7 @@ func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-skip", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-skip", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -552,7 +530,7 @@ func TestReconcile_ConfigMapSource_SkipIfUnchanged(t *testing.T) {
 
 func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
+		Name: "svc-migrations", Namespace: "default",
 		Data: map[string]string{
 			migrationsTarKey:          validTestArchive(t),
 			"001_create_users.up.sql": "CREATE TABLE users (id SERIAL);",
@@ -561,11 +539,9 @@ func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 	}
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-rerun",
-			Namespace: "default",
-			UID:       "uid-rerun",
-		},
+		Name:      "test-rerun",
+		Namespace: "default",
+		UID:       "uid-rerun",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
 			Source: migrav1.SourceSpec{
@@ -593,7 +569,7 @@ func TestReconcile_ConfigMapSource_RerunIfMigrationsChanged(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-rerun", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-rerun", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -611,11 +587,9 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 	// recorded Job is still alive. Plant a Job with a matching UID so the
 	// liveness check confirms it.
 	failedJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-fail",
-			Namespace: "production",
-			UID:       "uid-fail-1",
-		},
+		Name:      "test-migrations-migrate-fail",
+		Namespace: "production",
+		UID:       "uid-fail-1",
 	}
 	release := newTestRelease()
 	release.Status = migrav1.MigraineReleaseStatus{
@@ -639,7 +613,7 @@ func TestReconcile_FailedJob_NoRetryForSameTag(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -679,7 +653,7 @@ func TestReconcile_FailedJob_RecoversWhenJobGone(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -697,11 +671,9 @@ func TestReconcile_FailedJob_RecoversWhenJobGone(t *testing.T) {
 func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
 	// Plant a Job with the recorded name but a DIFFERENT UID than status records.
 	planted := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-fail",
-			Namespace: "production",
-			UID:       "uid-replaced",
-		},
+		Name:      "test-migrations-migrate-fail",
+		Namespace: "production",
+		UID:       "uid-replaced",
 	}
 	release := newTestRelease()
 	release.Status = migrav1.MigraineReleaseStatus{
@@ -725,7 +697,7 @@ func TestReconcile_FailedJob_RecoversOnUIDMismatch(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -755,7 +727,7 @@ func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -770,11 +742,9 @@ func TestReconcile_FailedJob_RetriesForNewTag(t *testing.T) {
 
 func TestReconcile_MigrationTagFrom_PassesTagToJob(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migration-tag",
-			Namespace: "default",
-			UID:       "uid-migration-tag",
-		},
+		Name:      "test-migration-tag",
+		Namespace: "default",
+		UID:       "uid-migration-tag",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
 			MigrationTagFrom: &migrav1.TagFrom{
@@ -794,8 +764,8 @@ func TestReconcile_MigrationTagFrom_PassesTagToJob(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migration-tag", Namespace: "default"},
-		Data:       map[string]string{"migrationTag": "v0.5.0"},
+		Name: "svc-migration-tag", Namespace: "default",
+		Data: map[string]string{"migrationTag": "v0.5.0"},
 	}
 
 	scheme := newScheme()
@@ -808,7 +778,7 @@ func TestReconcile_MigrationTagFrom_PassesTagToJob(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-migration-tag", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-migration-tag", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -837,7 +807,7 @@ func TestReconcile_NoMigrationTagFrom_NoTagFlag(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace}}
+	req := ctrl.Request{Name: release.Name, Namespace: release.Namespace}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -856,11 +826,9 @@ func TestReconcile_NoMigrationTagFrom_NoTagFlag(t *testing.T) {
 
 func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mt-missing",
-			Namespace: "default",
-			UID:       "uid-mt-missing",
-		},
+		Name:      "test-mt-missing",
+		Namespace: "default",
+		UID:       "uid-mt-missing",
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag: "v1.0.0",
 			MigrationTagFrom: &migrav1.TagFrom{
@@ -890,7 +858,7 @@ func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-missing", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-mt-missing", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -916,16 +884,14 @@ func TestReconcile_MigrationTagFrom_ConfigMapMissing_FailsFast(t *testing.T) {
 func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
 	// imageCM has "tag" but NO "migrationTag" key
 	imageCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
-		Data:       map[string]string{"tag": "v1.0.0"},
+		Name: "svc-image", Namespace: "default",
+		Data: map[string]string{"tag": "v1.0.0"},
 	}
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mt-empty",
-			Namespace: "default",
-			UID:       "uid-mt-empty",
-		},
+		Name:      "test-mt-empty",
+		Namespace: "default",
+		UID:       "uid-mt-empty",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -960,7 +926,7 @@ func TestReconcile_FailsWhenMigrationTagFromConfiguredButEmpty(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-empty", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-mt-empty", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -996,10 +962,8 @@ func TestResolveMigrationTag_NilMigrationTagFrom(t *testing.T) {
 
 func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-resolve-mt",
-			Namespace: "default",
-		},
+		Name:      "test-resolve-mt",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			MigrationTagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -1012,8 +976,8 @@ func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "mt-cm", Namespace: "default"},
-		Data:       map[string]string{"tag": "v2.0.0"},
+		Name: "mt-cm", Namespace: "default",
+		Data: map[string]string{"tag": "v2.0.0"},
 	}
 
 	scheme := newScheme()
@@ -1026,10 +990,8 @@ func TestResolveMigrationTag_ReadsFromConfigMap(t *testing.T) {
 
 func TestResolveMigrationTag_EmptyValue_ReturnsEmpty(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-resolve-empty",
-			Namespace: "default",
-		},
+		Name:      "test-resolve-empty",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			MigrationTagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -1042,8 +1004,8 @@ func TestResolveMigrationTag_EmptyValue_ReturnsEmpty(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "mt-cm", Namespace: "default"},
-		Data:       map[string]string{"tag": ""},
+		Name: "mt-cm", Namespace: "default",
+		Data: map[string]string{"tag": ""},
 	}
 
 	scheme := newScheme()
@@ -1068,21 +1030,19 @@ func TestHashConfigMapData_Deterministic(t *testing.T) {
 
 func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
 	imageCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
-		Data:       map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
+		Name: "svc-image", Namespace: "default",
+		Data: map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
 	}
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
-		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
+		Name: "svc-migrations", Namespace: "default",
+		Data: map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mt-changed",
-			Namespace: "default",
-			UID:       "uid-mt-changed",
-		},
+		Name:      "test-mt-changed",
+		Namespace: "default",
+		UID:       "uid-mt-changed",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -1122,7 +1082,7 @@ func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-changed", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-mt-changed", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -1137,21 +1097,19 @@ func TestReconcile_MigrationTagChanged_CreatesJob(t *testing.T) {
 
 func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 	imageCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
-		Data:       map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
+		Name: "svc-image", Namespace: "default",
+		Data: map[string]string{"tag": "v1.0.0", "migrationTag": "v0.0.2"},
 	}
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "default"},
-		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
+		Name: "svc-migrations", Namespace: "default",
+		Data: map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	migrationsHash := hashConfigMapData(migrationsCM.Data)
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-mt-failed",
-			Namespace: "default",
-			UID:       "uid-mt-failed",
-		},
+		Name:      "test-mt-failed",
+		Namespace: "default",
+		UID:       "uid-mt-failed",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -1191,7 +1149,7 @@ func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 	recorder := events.NewFakeRecorder(10)
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: recorder}
 
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "test-mt-failed", Namespace: "default"}}
+	req := ctrl.Request{Name: "test-mt-failed", Namespace: "default"}
 
 	result, err := r.Reconcile(context.Background(), req)
 	require.NoError(t, err)
@@ -1215,7 +1173,7 @@ func TestReconcile_MigrationTagChanged_FailedPhase_CreatesJob(t *testing.T) {
 func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	// Baseline deploy used deployId="pipe1-job1". CI retry for rollback writes deployId="pipe1-job2".
 	imageCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "default"},
+		Name: "svc-image", Namespace: "default",
 		Data: map[string]string{
 			"tag":            "v0.0.2-sha",
 			"migrationTag":   "v0.0.2",
@@ -1226,11 +1184,9 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	migrationsHash := hashConfigMapData(imageCM.Data)
 
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-rollback-nonce",
-			Namespace: "default",
-			UID:       "uid-rollback",
-		},
+		Name:      "test-rollback-nonce",
+		Namespace: "default",
+		UID:       "uid-rollback",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "svc-image", Key: "tag"},
@@ -1263,11 +1219,9 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	// without wiring deployId, the reconciler adopts this stale Job on rollback retry.
 	baselineName := migrationJobName(release.Name, "v0.0.2-sha", "v0.0.2", migrationsHash, "", release.Spec.MigraineImage, "")
 	baselineJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      baselineName,
-			Namespace: release.Namespace,
-			Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
-		},
+		Name:      baselineName,
+		Namespace: release.Namespace,
+		Labels:    map[string]string{"migraine.gorangers.dev/release": release.Name},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},
 		},
@@ -1283,7 +1237,7 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 	r := &MigraineReleaseReconciler{Client: cl, Scheme: scheme, Recorder: events.NewFakeRecorder(10)}
 
 	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: release.Name, Namespace: release.Namespace},
+		Name: release.Name, Namespace: release.Namespace,
 	})
 	require.NoError(t, err)
 
@@ -1316,8 +1270,8 @@ func TestReconcile_RollbackWithNewDeployId_CreatesFreshJob(t *testing.T) {
 // than the new desired state.
 func TestRunningJobCompletionUsesAttemptNotChangedDesired(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
+		Name: "svc-migrations", Namespace: "production",
+		Data: map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	hashV1 := hashConfigMapData(migrationsCM.Data)
 
@@ -1578,18 +1532,16 @@ func TestLegacyRunningJobCompletion_ChangedDesiredDoesNotMarkNewTagApplied(t *te
 	release := newTestRelease()
 	release.Spec.Tag = "v2.0.0"
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "legacy-migrate-v1",
-			Namespace: "production",
-			UID:       types.UID("uid-legacy-v1"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "legacy-migrate-v1",
+		Namespace: "production",
+		UID:       types.UID("uid-legacy-v1"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
@@ -1648,18 +1600,16 @@ func TestLegacyRunningJobCompletion_UnchangedDesiredDoesNotMarkApplied(t *testin
 		release.Name, release.Spec.Tag, "", "", "", release.Spec.MigraineImage, resolvedSourceIdentity(release.Spec.Source),
 	)
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      desiredJobName,
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-legacy-same"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      desiredJobName,
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-legacy-same"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
@@ -1778,18 +1728,16 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "legacy-job-no-uid",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-live"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "legacy-job-no-uid",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-live"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
@@ -1817,11 +1765,9 @@ func TestLegacyRunningJobTerminal_MissingObservedUID_FailsClosed(t *testing.T) {
 // observing a running legacy Job does not persist guessed desired inputs.
 func TestLegacyRunningJobStillRunning_DoesNotInventAttempt(t *testing.T) {
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "legacy-migrate-running",
-			Namespace: "production",
-			UID:       types.UID("uid-legacy-running"),
-		},
+		Name:      "legacy-migrate-running",
+		Namespace: "production",
+		UID:       types.UID("uid-legacy-running"),
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v2.0.0"
@@ -1850,18 +1796,16 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 	release := newTestRelease()
 	release.Spec.Tag = "v2.0.0"
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "legacy-migrate-failed",
-			Namespace: "production",
-			UID:       types.UID("uid-legacy-failed"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "legacy-migrate-failed",
+		Namespace: "production",
+		UID:       types.UID("uid-legacy-failed"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}},
 		},
@@ -1897,11 +1841,9 @@ func TestLegacyRunningJobFailure_DoesNotAttributeToDesired(t *testing.T) {
 // different UID is never adopted nor allowed to complete the recorded attempt.
 func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 	replacementJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "migrations-migrate-abc",
-			Namespace: "production",
-			UID:       types.UID("uid-replacement"),
-		},
+		Name:      "migrations-migrate-abc",
+		Namespace: "production",
+		UID:       types.UID("uid-replacement"),
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}},
 		},
@@ -1953,8 +1895,8 @@ func TestRunningJobReplacedUIDFailsClosed(t *testing.T) {
 // particular selects the archive mounted for a subsequent rollback.
 func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 	migrationsCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
+		Name: "svc-migrations", Namespace: "production",
+		Data: map[string]string{migrationsTarKey: validTestArchive(t)},
 	}
 	hashV2 := hashConfigMapData(migrationsCM.Data)
 
@@ -2007,8 +1949,8 @@ func TestFailedDoesNotReplaceLastSuccessfulCatalogue(t *testing.T) {
 // re-adopts the same failed Job and loops Failed -> Running -> Failed.
 func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 	imageCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
-		Data:       map[string]string{"migrationTag": "v0.0.2"},
+		Name: "svc-image", Namespace: "production",
+		Data: map[string]string{"migrationTag": "v0.0.2"},
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v1.2.0"
@@ -2060,8 +2002,8 @@ func TestFailedChangedMigrationTagDoesNotLoop(t *testing.T) {
 // The retained Attempt belongs to a successful Job, not a failed migration.
 func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 	svcCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
-		Data:       map[string]string{"tag": "v1.0.0"},
+		Name: "svc-image", Namespace: "production",
+		Data: map[string]string{"tag": "v1.0.0"},
 	}
 	release := newTestRelease()
 	release.Spec.Tag = ""
@@ -2121,8 +2063,8 @@ func TestEarlyTagResolutionFailureRecoversToApplied(t *testing.T) {
 // after a successful run and is then restored to the same value.
 func TestEarlyEmptyMigrationTagFailureRecoversToApplied(t *testing.T) {
 	svcCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
-		Data:       map[string]string{"migrationTag": "v0.0.1"},
+		Name: "svc-image", Namespace: "production",
+		Data: map[string]string{"migrationTag": "v0.0.1"},
 	}
 	release := newTestRelease()
 	release.Spec.Tag = "v1.0.0"
@@ -2183,8 +2125,8 @@ func TestDeployIDConfigMapTriggersReconcile(t *testing.T) {
 		ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "ci-deploy", Key: "deployId"},
 	}
 	deployCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "ci-deploy", Namespace: release.Namespace},
-		Data:       map[string]string{"deployId": "pipe-2-job-9"},
+		Name: "ci-deploy", Namespace: release.Namespace,
+		Data: map[string]string{"deployId": "pipe-2-job-9"},
 	}
 
 	r, _ := newReconciler(release, deployCM)
@@ -2193,7 +2135,7 @@ func TestDeployIDConfigMapTriggersReconcile(t *testing.T) {
 	assert.Equal(t, requestFor(release), reqs[0])
 
 	unrelated := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "other-cm", Namespace: release.Namespace},
+		Name: "other-cm", Namespace: release.Namespace,
 	}
 	assert.Empty(t, r.configMapToReleases(context.Background(), unrelated))
 }
@@ -2247,8 +2189,8 @@ func TestLastTransitionTimeStableWithinSamePhase(t *testing.T) {
 // Job reaches a terminal state.
 func TestRunningTagFromResolutionErrorKeepsRunningAndQueuesChangedDesired(t *testing.T) {
 	svcCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: "production"},
-		Data:       map[string]string{"tag": "v1.0.0"},
+		Name: "svc-image", Namespace: "production",
+		Data: map[string]string{"tag": "v1.0.0"},
 	}
 	release := newTestRelease()
 	release.Spec.Tag = ""
@@ -2317,8 +2259,8 @@ func TestRunningTagFromResolutionErrorKeepsRunningAndQueuesChangedDesired(t *tes
 // active owned Job reaches a terminal state.
 func TestRunningMigrationTagResolutionErrorKeepsRunningAndHoldsDeletion(t *testing.T) {
 	svcCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-release", Namespace: "production"},
-		Data:       map[string]string{"migrationTag": "v0.0.1"},
+		Name: "svc-release", Namespace: "production",
+		Data: map[string]string{"migrationTag": "v0.0.1"},
 	}
 	release := newTestRelease()
 	release.Spec.MigrationTagFrom = &migrav1.TagFrom{

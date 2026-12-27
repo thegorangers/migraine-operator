@@ -50,10 +50,9 @@ func newReconciler(objs ...client.Object) (*MigraineReleaseReconciler, client.Cl
 }
 
 func requestFor(release *migrav1.MigraineRelease) ctrl.Request {
-	return ctrl.Request{NamespacedName: types.NamespacedName{
+	return ctrl.Request{
 		Name:      release.Name,
-		Namespace: release.Namespace,
-	}}
+		Namespace: release.Namespace}
 }
 
 // A release the controller has seen must carry the finalizer, otherwise a
@@ -79,18 +78,16 @@ func TestReconcile_AddsFinalizerOnFirstSight(t *testing.T) {
 func TestReconcile_DeletionBlockedWhileMigrationRunning(t *testing.T) {
 	release := newDeletingRelease()
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-inflight",
-			Namespace: release.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-			UID: types.UID("uid-inflight"),
-		},
+		Name:      "test-migrations-migrate-inflight",
+		Namespace: release.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
+		UID: types.UID("uid-inflight"),
 		// No terminal condition: still applying.
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
@@ -128,18 +125,16 @@ func TestReconcile_DeletionBlockedWhileMigrationRunning(t *testing.T) {
 func TestReconcile_DeletionProceedsWhenJobComplete(t *testing.T) {
 	release := newDeletingRelease()
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-done",
-			Namespace: release.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-			UID: types.UID("uid-done"),
-		},
+		Name:      "test-migrations-migrate-done",
+		Namespace: release.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
+		UID: types.UID("uid-done"),
 		Status: batchv1.JobStatus{
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: "True"}},
 		},
@@ -216,18 +211,16 @@ func TestDeletionHoldDependsOnActiveOwnedJobNotPhase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			release := newDeletingRelease()
 			job := &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-migrations-migrate-active",
-					Namespace: release.Namespace,
-					UID:       types.UID("uid-active"),
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: migrav1.GroupVersion.String(),
-						Kind:       "MigraineRelease",
-						Name:       release.Name,
-						UID:        tc.ownerID,
-						Controller: new(true),
-					}},
-				},
+				Name:      "test-migrations-migrate-active",
+				Namespace: release.Namespace,
+				UID:       types.UID("uid-active"),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: migrav1.GroupVersion.String(),
+					Kind:       "MigraineRelease",
+					Name:       release.Name,
+					UID:        tc.ownerID,
+					Controller: new(true),
+				}},
 			}
 			release.Status = migrav1.MigraineReleaseStatus{
 				Phase:          migrav1.PhaseFailed,
@@ -261,18 +254,16 @@ func TestReconcile_ForceAnnotationReleasesStuckMigration(t *testing.T) {
 	release := newDeletingRelease()
 	release.Annotations = map[string]string{forceDeleteAnnotation: "true"}
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-wedged",
-			Namespace: release.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-			UID: types.UID("uid-wedged"),
-		},
+		Name:      "test-migrations-migrate-wedged",
+		Namespace: release.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
+		UID: types.UID("uid-wedged"),
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,
@@ -297,18 +288,16 @@ func TestReconcile_ForceAnnotationFailsClosedOnJunkValue(t *testing.T) {
 	release := newDeletingRelease()
 	release.Annotations = map[string]string{forceDeleteAnnotation: "yes-please"}
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-inflight",
-			Namespace: release.Namespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-			UID: types.UID("uid-inflight"),
-		},
+		Name:      "test-migrations-migrate-inflight",
+		Namespace: release.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
+		UID: types.UID("uid-inflight"),
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,

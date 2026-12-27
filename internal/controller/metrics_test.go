@@ -49,12 +49,10 @@ func TestReconcile_RunningMigrationExportsElapsedSeconds(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-40 * time.Minute))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-slow",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-slow"),
-		},
-		Status: batchv1.JobStatus{StartTime: &start},
+		Name:      "test-migrations-migrate-slow",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-slow"),
+		Status:    batchv1.JobStatus{StartTime: &start},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,
@@ -80,18 +78,16 @@ func TestReconcile_CompletedMigrationClearsElapsedSeconds(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-10 * time.Minute))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-done",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-done"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "test-migrations-migrate-done",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-done"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			StartTime:      &start,
 			CompletionTime: ptrTime(time.Now()),
@@ -124,18 +120,16 @@ func TestReconcile_FailedMigrationIsCounted(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-2 * time.Minute))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-bad",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-bad"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "test-migrations-migrate-bad",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-bad"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Status: batchv1.JobStatus{
 			StartTime:  &start,
 			Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: "True"}},

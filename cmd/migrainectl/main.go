@@ -16,8 +16,7 @@ func main() {
 	cmd := root.New()
 	if err := cmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		var x *exiterr.Err
-		if errors.As(err, &x) {
+		if x, ok := errors.AsType[*exiterr.Err](err); ok {
 			os.Exit(x.Code)
 		}
 		os.Exit(1)

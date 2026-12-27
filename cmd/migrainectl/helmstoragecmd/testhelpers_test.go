@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/spf13/cobra"
@@ -44,11 +43,9 @@ func realisticHelmSecret(t *testing.T, name, ns, release, status, version, manif
 		t.Fatal(err)
 	}
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: name, Namespace: ns,
-			Labels: map[string]string{
-				"owner": "helm", "name": release, "status": status, "version": version,
-			},
+		Name: name, Namespace: ns,
+		Labels: map[string]string{
+			"owner": "helm", "name": release, "status": status, "version": version,
 		},
 		Type: "helm.sh/release.v1",
 		Data: map[string][]byte{"release": raw},

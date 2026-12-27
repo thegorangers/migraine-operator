@@ -11,7 +11,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 
@@ -56,7 +55,7 @@ func namespaced(t *testing.T) string {
 	t.Helper()
 
 	//nolint:exhaustruct
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "t-"}}
+	ns := &corev1.Namespace{GenerateName: "t-"}
 	require.NoError(t, k8sClient.Create(context.Background(), ns))
 
 	return ns.Name
@@ -70,7 +69,7 @@ func releaseWithSource(t *testing.T, ns string, limit *int32) *migrav1.MigraineR
 
 	//nolint:exhaustruct
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
+		Name: "svc", Namespace: ns,
 		Spec: migrav1.MigraineReleaseSpec{
 			Source:       migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
 			HistoryLimit: limit,
@@ -93,8 +92,8 @@ func sourceConfigMap(t *testing.T, ns string) *corev1.ConfigMap {
 
 	//nolint:exhaustruct
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: ns},
-		Data:       map[string]string{migrationsTarKey: realMigrationsPayload(t)},
+		Name: "svc-image", Namespace: ns,
+		Data: map[string]string{migrationsTarKey: realMigrationsPayload(t)},
 	}
 }
 
@@ -230,14 +229,14 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 
 	//nolint:exhaustruct
 	source := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: ns},
-		Data:       map[string]string{migrationsTarKey: realMigrationsPayload(t), "tag": "img-tag"},
+		Name: "svc-image", Namespace: ns,
+		Data: map[string]string{migrationsTarKey: realMigrationsPayload(t), "tag": "img-tag"},
 	}
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
+		Name: "svc", Namespace: ns,
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
 			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
@@ -257,7 +256,7 @@ func TestReconcile_ArchivesTheAppliedCatalogueEvenWhenThereIsNothingToDo(t *test
 	}
 
 	_, err := r.Reconcile(ctx, ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "svc", Namespace: ns}})
+		Name: "svc", Namespace: ns})
 	require.NoError(t, err)
 
 	var jobs batchv1.JobList
@@ -335,14 +334,14 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 
 	//nolint:exhaustruct
 	source := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-image", Namespace: ns},
-		Data:       map[string]string{migrationsTarKey: realMigrationsPayload(t), "tag": "img-tag"},
+		Name: "svc-image", Namespace: ns,
+		Data: map[string]string{migrationsTarKey: realMigrationsPayload(t), "tag": "img-tag"},
 	}
 	require.NoError(t, k8sClient.Create(ctx, source))
 
 	//nolint:exhaustruct
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: ns},
+		Name: "svc", Namespace: ns,
 		Spec: migrav1.MigraineReleaseSpec{
 			Tag:    "img-tag",
 			Source: migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-image"}},
@@ -363,7 +362,7 @@ func TestReconcile_RecordsThatArchivingSucceeded(t *testing.T) {
 	}
 
 	_, err := r.Reconcile(ctx, ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "svc", Namespace: ns}})
+		Name: "svc", Namespace: ns})
 	require.NoError(t, err)
 
 	var got migrav1.MigraineRelease
@@ -400,17 +399,15 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
 
 		foreign := &corev1.ConfigMap{ //nolint:exhaustruct
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      HistoryConfigMapName("svc", hash),
-				Namespace: ns,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: migrav1.GroupVersion.String(),
-					Kind:       "MigraineRelease",
-					Name:       "svc",
-					UID:        "uid-foreign",
-					Controller: new(true),
-				}},
-			},
+			Name:      HistoryConfigMapName("svc", hash),
+			Namespace: ns,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       "svc",
+				UID:        "uid-foreign",
+				Controller: new(true),
+			}},
 			Data: map[string]string{migrationsTarKey: realMigrationsPayload(t)},
 		}
 		require.NoError(t, k8sClient.Create(ctx, foreign))
@@ -425,17 +422,15 @@ func TestArchiveCatalogue_AlreadyExistsValidatesOwnerAndData(t *testing.T) {
 		hash := hashConfigMapData(map[string]string{migrationsTarKey: realMigrationsPayload(t)})
 
 		tampered := &corev1.ConfigMap{ //nolint:exhaustruct
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      HistoryConfigMapName("svc", hash),
-				Namespace: ns,
-				OwnerReferences: []metav1.OwnerReference{{
-					APIVersion: migrav1.GroupVersion.String(),
-					Kind:       "MigraineRelease",
-					Name:       "svc",
-					UID:        release.UID,
-					Controller: new(true),
-				}},
-			},
+			Name:      HistoryConfigMapName("svc", hash),
+			Namespace: ns,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: migrav1.GroupVersion.String(),
+				Kind:       "MigraineRelease",
+				Name:       "svc",
+				UID:        release.UID,
+				Controller: new(true),
+			}},
 			Data: map[string]string{migrationsTarKey: "dGFtcGVyZWQ="},
 		}
 		require.NoError(t, k8sClient.Create(ctx, tampered))
@@ -466,7 +461,7 @@ func TestReconcile_InvalidArchiveBlocksJobCreation(t *testing.T) {
 		ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"},
 	}
 	cm := &corev1.ConfigMap{ //nolint:exhaustruct
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: release.Namespace},
+		Name: "svc-migrations", Namespace: release.Namespace,
 		Data: map[string]string{migrationsTarKey: encodeTar(t, testTarEntry{
 			name: "/etc/passwd", typeflag: tar.TypeReg, body: "root:x:0:0",
 		})},

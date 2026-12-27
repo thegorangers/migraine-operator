@@ -21,15 +21,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestMigraineReleaseSpec(t *testing.T) {
 	release := &MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-release",
-			Namespace: "default",
-		},
+		Name:      "test-release",
+		Namespace: "default",
 		Spec: MigraineReleaseSpec{
 			Tag: "v1.2.0",
 			Source: SourceSpec{

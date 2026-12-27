@@ -122,17 +122,15 @@ func TestControllerOwnedByRelease_AcceptsServedOwnerVersions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			job := &batchv1.Job{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "job",
-					Namespace: release.Namespace,
-					OwnerReferences: []metav1.OwnerReference{{
-						APIVersion: tc.apiVer,
-						Kind:       tc.kind,
-						Name:       release.Name,
-						UID:        tc.uid,
-						Controller: new(tc.controls),
-					}},
-				},
+				Name:      "job",
+				Namespace: release.Namespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: tc.apiVer,
+					Kind:       tc.kind,
+					Name:       release.Name,
+					UID:        tc.uid,
+					Controller: new(tc.controls),
+				}},
 			}
 			assert.Equal(t, tc.want, jobOwnedByRelease(job, release))
 		})

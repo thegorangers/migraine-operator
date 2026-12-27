@@ -53,8 +53,8 @@ func sourceSnapshotForJob(t *testing.T, ctx context.Context, cl client.Client, n
 func TestReconcile_ConfigMapSourceSnapshotIsImmutableAndMounted(t *testing.T) {
 	payloadA := validTestArchive(t)
 	source := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{migrationsTarKey: payloadA},
+		Name: "svc-migrations", Namespace: "production",
+		Data: map[string]string{migrationsTarKey: payloadA},
 	}
 	release := newTestRelease()
 	release.Spec.Source = migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"}}
@@ -99,8 +99,8 @@ func TestReconcile_ConfigMapSourceSnapshotIsImmutableAndMounted(t *testing.T) {
 func TestReconcile_SourceMutationAtJobStartUsesValidatedBytes(t *testing.T) {
 	payloadA := validTestArchive(t)
 	source := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-		Data:       map[string]string{migrationsTarKey: payloadA},
+		Name: "svc-migrations", Namespace: "production",
+		Data: map[string]string{migrationsTarKey: payloadA},
 	}
 	release := newTestRelease()
 	release.Spec.Source = migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"}}
@@ -150,8 +150,8 @@ func TestReconcile_SourceMutationAtJobStartUsesValidatedBytes(t *testing.T) {
 func TestReconcile_SourceSnapshotCrashAdoptionAndValidation(t *testing.T) {
 	newFixture := func(t *testing.T) (*MigraineReleaseReconciler, client.Client, *migrav1.MigraineRelease) {
 		source := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: "svc-migrations", Namespace: "production"},
-			Data:       map[string]string{migrationsTarKey: validTestArchive(t)},
+			Name: "svc-migrations", Namespace: "production",
+			Data: map[string]string{migrationsTarKey: validTestArchive(t)},
 		}
 		release := newTestRelease()
 		release.Spec.Source = migrav1.SourceSpec{ConfigMapRef: &migrav1.ConfigMapRef{Name: "svc-migrations"}}
