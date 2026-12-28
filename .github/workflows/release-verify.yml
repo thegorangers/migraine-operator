@@ -17,6 +17,12 @@ name: Release verify
 # one, and `${{ ... }}` inside `run:` is substituted before the shell parses
 # the line.
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to verify without publishing
+        required: true
+        type: string
   workflow_run:
     workflows: ["Release"]
     types: [completed]
@@ -27,13 +33,11 @@ permissions:
 
 jobs:
   verify:
-    # Only verify successful release runs that were triggered by a tag. Release
-    # candidates are included on purpose: an rc is what gets deployed to a
-    # cluster for the smoke test, so its provenance matters as much as a final
-    # release's.
+    # Manual checks use the verifier from main, including for older tags.
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     # Hard cap so a registry that stops answering fails the job instead of
     # burning a runner for six hours.
@@ -42,11 +46,11 @@ jobs:
       - name: Resolve and validate tag
         id: tags
         env:
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
         run: |
           # Reject anything that is not a plain semver-ish tag before it
           # reaches a command line, a registry reference or a filename.
-          if ! printf '%s' "$HEAD_BRANCH" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          if ! [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
             echo "::error::refusing to verify an unexpected tag name"
             exit 1
           fi
@@ -80,14 +84,14 @@ jobs:
           gh release download "$GIT_TAG" --repo "$REPO" \
             --pattern 'sbom-*.spdx.json' \
             --pattern 'install.yaml' \
-            --pattern 'migrainectl_*_linux_amd64.tar.gz' \
+            --pattern "migrainectl_${GIT_TAG#v}_linux_amd64.tar.gz" \
             --pattern 'checksums.txt*'
 
       - name: Verify image signatures and SBOM + SLSA attestations
         env:
           IMAGE_TAG: ${{ steps.tags.outputs.image_tag }}
           GIT_TAG: ${{ steps.tags.outputs.git_tag }}
-          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISSUER: https://token.actions.githubusercontent.com
         run: |
           set -euo pipefail
@@ -95,66 +99,59 @@ jobs:
           # attestation against the immutable index digest, then assert the
           # attested predicates actually cover that digest and match the
           # SBOM files attached to the GitHub release.
-          for entry in \
-            "ghcr.io/thegorangers/migraine-operator:${IMAGE_TAG}:sbom-operator.spdx.json" \
-            "ghcr.io/thegorangers/migrainectl:${IMAGE_TAG}:sbom-migrainectl.spdx.json"; do
-            repo="${entry%:*}"
-            rest="${entry#*:}"
-            tag="${rest%%:*}"
-            sbom_asset="${rest#*:}"
-            ref="${repo}:${tag}"
+          identity="https://github.com/thegorangers/migraine-operator/.github/workflows/release.yml@refs/tags/${GIT_TAG}"
+          for image in migraine-operator migrainectl; do
+            repo="ghcr.io/thegorangers/${image}"
+            sbom_asset="sbom-${image#migraine-}.spdx.json"
+            ref="${repo}:${IMAGE_TAG}"
 
-            echo "Verifying signature: ${ref}"
-            cosign verify \
-              --certificate-identity-regexp "${IDENTITY}" \
-              --certificate-oidc-issuer "${ISSUER}" \
-              "${ref}"
-
-            digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -r '.digest')
+            digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -ers 'if length == 1 then .[0].digest else error("ambiguous digest") end')
             if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::could not resolve immutable digest for ${ref}: ${digest}"
               exit 1
             fi
             pinned="${repo}@${digest}"
+            cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$ISSUER" "$pinned"
+            if [[ $image == migraine-operator ]]; then
+              printf '%s\n' "$digest" > operator.digest
+            fi
             echo "Verifying SLSA provenance attestation: ${pinned}"
-            timeout 180s cosign verify-attestation --type slsaprovenance1 \
-              --certificate-identity-regexp "${IDENTITY}" \
-              --certificate-oidc-issuer "${ISSUER}" \
-              "${pinned}"
-            cosign download attestation --predicate-type=https://slsa.dev/provenance/v1 "${pinned}" \
-              | jq -e --arg d "${digest#sha256:}" 'any(.payload | @base64d | fromjson | .subject[]?.digest.sha256; . == $d)' >/dev/null \
-              || { echo "::error::SLSA provenance subject does not cover ${pinned}"; exit 1; }
+            timeout 180s gh attestation verify "oci://${pinned}" --bundle-from-oci \
+              --repo thegorangers/migraine-operator --cert-identity "$identity" \
+              --predicate-type https://slsa.dev/provenance/v1
 
             echo "Verifying SPDX SBOM attestation: ${pinned}"
             timeout 180s cosign verify-attestation --type spdxjson \
-              --certificate-identity-regexp "${IDENTITY}" \
+              --certificate-identity "$identity" \
               --certificate-oidc-issuer "${ISSUER}" \
-              "${pinned}"
-            cosign download attestation --predicate-type=https://spdx.dev/Document "${pinned}" \
-              | jq -r 'select(.payloadType=="application/vnd.in-toto+json") | .payload | @base64d | fromjson | .predicate' > attested-sbom.spdx.json
-            jq -e '.spdxVersion | startswith("SPDX-")' attested-sbom.spdx.json >/dev/null
-            jq -e '(.packages | length) > 0' attested-sbom.spdx.json >/dev/null
-            diff <(jq -S . "${sbom_asset}") <(jq -S . attested-sbom.spdx.json) \
+              "${pinned}" > verified-sbom.jsonl
+            jq -es --arg d "${digest#sha256:}" --slurpfile asset "$sbom_asset" '
+              ($asset | length == 1) and any(.[];
+                (.payload | @base64d | fromjson) as $s |
+                $s.predicateType == "https://spdx.dev/Document" and
+                any($s.subject[]; .digest.sha256 == $d) and
+                ($s.predicate.spdxVersion | startswith("SPDX-")) and
+                ($s.predicate.packages | type == "array" and length > 0) and
+                $s.predicate == $asset[0])
+            ' verified-sbom.jsonl >/dev/null \
               || { echo "::error::release SBOM ${sbom_asset} differs from the signed SBOM attestation"; exit 1; }
           done
 
       - name: Verify release checksum signature and assets
         env:
           GIT_TAG: ${{ steps.tags.outputs.git_tag }}
-          IDENTITY: '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
           ISSUER: https://token.actions.githubusercontent.com
         run: |
           set -euo pipefail
           cosign verify-blob \
             --bundle checksums.txt.sigstore.json \
-            --certificate-identity-regexp "${IDENTITY}" \
+            --certificate-identity "https://github.com/thegorangers/migraine-operator/.github/workflows/release.yml@refs/tags/${GIT_TAG}" \
             --certificate-oidc-issuer "${ISSUER}" \
             checksums.txt
-          # --ignore-missing skips macOS archives not downloaded by this job;
-          # the bundle and linux/amd64 archive are checked explicitly below.
-          sha256sum --strict --ignore-missing --check checksums.txt
-          grep -E '  (install\.yaml|migrainectl_[^/]*_linux_amd64\.tar\.gz)$' checksums.txt \
-            | sha256sum --strict --check -
-          grep -qE 'ghcr\.io/thegorangers/migraine-operator(:[^[:space:]@]+)?@sha256:[0-9a-f]{64}' install.yaml \
-            || { echo "::error::install.yaml does not pin the operator image by digest"; exit 1; }
+          for asset in install.yaml "migrainectl_${GIT_TAG#v}_linux_amd64.tar.gz"; do
+            awk -v file="$asset" '$2 == file {print; n++} END {exit n != 1}' checksums.txt | sha256sum --strict --check -
+          done
+          digest=$(cat operator.digest)
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          grep -Ex '[[:space:]]*image: ghcr\.io/thegorangers/migraine-operator(:[^[:space:]@]+)?@'"$digest"'[[:space:]]*' install.yaml
           echo "Verified signed checksums and digest-pinned install.yaml for ${GIT_TAG}"
