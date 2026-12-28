@@ -63,25 +63,23 @@ func (r *MigraineReleaseReconciler) archiveCatalogue(
 	}
 
 	archive := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      HistoryConfigMapName(release.Name, migrationsHash),
-			Namespace: release.Namespace,
-			Labels: map[string]string{
-				labelRelease: release.Name,
-				labelTag:     migrationTag,
-				labelHash:    hashLabelValue(migrationsHash),
-			},
-			Annotations: map[string]string{
-				annotationCatalogueHash: migrationsHash,
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       releaseKind,
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
+		Name:      HistoryConfigMapName(release.Name, migrationsHash),
+		Namespace: release.Namespace,
+		Labels: map[string]string{
+			labelRelease: release.Name,
+			labelTag:     migrationTag,
+			labelHash:    hashLabelValue(migrationsHash),
 		},
+		Annotations: map[string]string{
+			annotationCatalogueHash: migrationsHash,
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       releaseKind,
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Data: map[string]string{migrationsTarKey: data},
 	}
 

@@ -14,7 +14,7 @@ v2 production line (`v2.0.0`; the proposed release candidate is `v2.0.0-rc.1`).
 | CLI tracking schema | `migraine_revisions` + `migraine_repair_operations` | Created automatically by CLI `>= v2.0.0` on first run. Additive: existing `migraine_revisions` rows from `v1.3.x` / `v1.4.0-rc.1` are preserved. Never edit the tracking tables by hand. |
 | Kubernetes | `1.27+` (verified on `1.34.0` in Kind) | Conversion + validating webhooks fail closed (`failurePolicy: Fail`). The operator embeds its own certificate controller; `cert-manager` is not required. |
 | PostgreSQL | `14+` (verified on `16-alpine`) | Uses PostgreSQL advisory locks for single-writer serialization. Take a tested backup / PITR before applying or rolling back migrations — migraine does not replace backups. |
-| Go toolchain (building from source) | Go `1.26+` (`toolchain go1.26.12` in `go.mod`) | Older Go toolchains are not supported for building the v2 release. |
+| Go toolchain (building from source) | Go `1.27+` (`toolchain go1.27.5` in `go.mod`) | Older Go toolchains are not supported for building the v2 release. |
 
 ## Semver policy
 

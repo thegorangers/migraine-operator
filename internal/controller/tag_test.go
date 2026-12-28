@@ -9,7 +9,6 @@ import (
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -24,10 +23,8 @@ func TestResolveTag_DirectTag(t *testing.T) {
 
 func TestResolveTag_FromConfigMap(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
+		Name:      "test",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -40,8 +37,8 @@ func TestResolveTag_FromConfigMap(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-image", Namespace: "default"},
-		Data:       map[string]string{"tag": "v2.0.0"},
+		Name: "my-image", Namespace: "default",
+		Data: map[string]string{"tag": "v2.0.0"},
 	}
 
 	cl := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cm).Build()
@@ -53,10 +50,8 @@ func TestResolveTag_FromConfigMap(t *testing.T) {
 
 func TestResolveTag_ConfigMapNotFound(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
+		Name:      "test",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -77,10 +72,8 @@ func TestResolveTag_ConfigMapNotFound(t *testing.T) {
 
 func TestResolveTag_KeyMissing(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
+		Name:      "test",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -93,8 +86,8 @@ func TestResolveTag_KeyMissing(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-image", Namespace: "default"},
-		Data:       map[string]string{"other": "val"},
+		Name: "my-image", Namespace: "default",
+		Data: map[string]string{"other": "val"},
 	}
 	cl := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cm).Build()
 
@@ -105,10 +98,8 @@ func TestResolveTag_KeyMissing(t *testing.T) {
 
 func TestResolveTag_EmptyTagValue(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test",
-			Namespace: "default",
-		},
+		Name:      "test",
+		Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			TagFrom: &migrav1.TagFrom{
 				ConfigMapKeyRef: migrav1.ConfigMapKeyRef{
@@ -121,8 +112,8 @@ func TestResolveTag_EmptyTagValue(t *testing.T) {
 		},
 	}
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: "my-image", Namespace: "default"},
-		Data:       map[string]string{"tag": ""},
+		Name: "my-image", Namespace: "default",
+		Data: map[string]string{"tag": ""},
 	}
 	cl := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cm).Build()
 
@@ -133,7 +124,7 @@ func TestResolveTag_EmptyTagValue(t *testing.T) {
 
 func TestResolveTag_NeitherSet(t *testing.T) {
 	release := &migrav1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Name: "test", Namespace: "default",
 		Spec: migrav1.MigraineReleaseSpec{
 			Source: migrav1.SourceSpec{Image: "img"},
 			DSN:    migrav1.DSNSpec{SecretRef: migrav1.SecretKeyRef{Name: "s", Key: "k"}},

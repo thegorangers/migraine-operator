@@ -313,7 +313,7 @@ Common causes: SQL errors in migration files, database connection issues, permis
 
 ### Prerequisites
 
-- Go 1.26+ (see `go.mod`)
+- Go 1.27+ (see `go.mod`)
 - kubebuilder v4.13+
 - Access to a K8s cluster
 

@@ -82,18 +82,14 @@ func TestAttemptMatchesDesired(t *testing.T) {
 func TestRecordedJob_ReadsAttemptBeforeLegacyFields(t *testing.T) {
 	release := newTestRelease()
 	attemptJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "attempt-job",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-attempt"),
-		},
+		Name:      "attempt-job",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-attempt"),
 	}
 	legacyJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "legacy-job",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-legacy"),
-		},
+		Name:      "legacy-job",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-legacy"),
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,
@@ -115,18 +111,16 @@ func TestRecordedJob_ReadsAttemptBeforeLegacyFields(t *testing.T) {
 func TestFinalizer_HoldsDeletionForAttemptJobWhenLegacyJobNameDiffers(t *testing.T) {
 	release := newDeletingRelease()
 	attemptJob := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "attempt-job",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-attempt"),
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       "MigraineRelease",
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
-		},
+		Name:      "attempt-job",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-attempt"),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       "MigraineRelease",
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase: migrav1.PhaseRunning,

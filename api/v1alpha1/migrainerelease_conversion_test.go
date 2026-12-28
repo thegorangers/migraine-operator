@@ -32,7 +32,7 @@ import (
 func TestConvert_v1alpha1_To_V1_RoundTrip(t *testing.T) {
 	ttl := int32(3600)
 	src := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", UID: "x"},
+		Name: "test", Namespace: "default", UID: "x",
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag: "v1.2.0",
 			TagFrom: &v1alpha1.TagFrom{
@@ -115,7 +115,7 @@ func TestConvert_v1alpha1_To_V1_SliceIndependence(t *testing.T) {
 // in optional-field copies.
 func TestConvert_v1alpha1_To_V1_Minimal(t *testing.T) {
 	src := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "min", Namespace: "default"},
+		Name: "min", Namespace: "default",
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag:    "v1.0.0",
 			Source: v1alpha1.SourceSpec{Image: "svc:v1"},
@@ -141,14 +141,12 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	transition := metav1.NewTime(metav1.Now().Add(-30 * time.Minute))
 
 	fullAlpha := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "full",
-			Namespace:   "apps",
-			UID:         types.UID("uid-full"),
-			Labels:      map[string]string{"app": "svc"},
-			Annotations: map[string]string{"deploy": "prod"},
-			Finalizers:  []string{"migraine.example.com/finalizer"},
-		},
+		Name:        "full",
+		Namespace:   "apps",
+		UID:         types.UID("uid-full"),
+		Labels:      map[string]string{"app": "svc"},
+		Annotations: map[string]string{"deploy": "prod"},
+		Finalizers:  []string{"migraine.example.com/finalizer"},
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag: "v2.3.4",
 			TagFrom: &v1alpha1.TagFrom{
@@ -211,7 +209,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	}
 
 	zeroAlpha := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "zero-limit", Namespace: "apps"},
+		Name: "zero-limit", Namespace: "apps",
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Tag:                        "v2.3.4",
 			Source:                     v1alpha1.SourceSpec{ConfigMapRef: &v1alpha1.ConfigMapRef{Name: "sql"}},
@@ -227,7 +225,7 @@ func TestMigraineReleaseConversionRoundTrip(t *testing.T) {
 	}
 
 	emptyAlpha := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "minimal"},
+		Name: "minimal",
 		Spec: v1alpha1.MigraineReleaseSpec{
 			Source: v1alpha1.SourceSpec{Image: "svc:v1"},
 			DSN:    v1alpha1.DSNSpec{SecretRef: v1alpha1.SecretKeyRef{Name: "db", Key: "dsn"}},

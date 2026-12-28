@@ -996,10 +996,8 @@ func (r *MigraineReleaseReconciler) configMapToReleases(ctx context.Context, obj
 		}
 		if match {
 			requests = append(requests, ctrl.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      rel.Name,
-					Namespace: rel.Namespace,
-				},
+				Name:      rel.Name,
+				Namespace: rel.Namespace,
 			})
 		}
 	}

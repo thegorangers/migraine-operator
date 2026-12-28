@@ -41,14 +41,12 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 	transition := metav1.NewTime(metav1.Now().Add(-15 * time.Minute))
 
 	full := &v1beta1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "beta-full",
-			Namespace:   "apps",
-			UID:         types.UID("beta-uid-full"),
-			Labels:      map[string]string{"app": "svc"},
-			Annotations: map[string]string{"deploy": "prod"},
-			Finalizers:  []string{"migraine.gorangers.dev/migration-protection"},
-		},
+		Name:        "beta-full",
+		Namespace:   "apps",
+		UID:         types.UID("beta-uid-full"),
+		Labels:      map[string]string{"app": "svc"},
+		Annotations: map[string]string{"deploy": "prod"},
+		Finalizers:  []string{"migraine.gorangers.dev/migration-protection"},
 		Spec: v1beta1.MigraineReleaseSpec{
 			Tag: "v3.1.4",
 			TagFrom: &v1beta1.TagFrom{
@@ -114,7 +112,7 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 	}
 
 	explicitZero := &v1beta1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "beta-zero", Namespace: "apps"},
+		Name: "beta-zero", Namespace: "apps",
 		Spec: v1beta1.MigraineReleaseSpec{
 			TagFrom:                    &v1beta1.TagFrom{ConfigMapKeyRef: v1beta1.ConfigMapKeyRef{Name: "tags", Key: "current"}},
 			Source:                     v1beta1.SourceSpec{ConfigMapRef: &v1beta1.ConfigMapRef{Name: "sql"}},
@@ -135,7 +133,7 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 	}
 
 	minimal := &v1beta1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{Name: "beta-minimal", Namespace: "default"},
+		Name: "beta-minimal", Namespace: "default",
 		Spec: v1beta1.MigraineReleaseSpec{
 			Tag:    "v1.0.0",
 			Source: v1beta1.SourceSpec{Image: "svc:v1"},
@@ -198,14 +196,12 @@ func TestConvert_V1Beta1_V1_RoundTrip(t *testing.T) {
 func TestConvert_V1Alpha1_V1_V1Beta1_CrossSpokeRoundTrip(t *testing.T) {
 	transition := metav1.NewTime(metav1.Now().Add(-5 * time.Minute))
 	alpha := &v1alpha1.MigraineRelease{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        "cross-spoke",
-			Namespace:   "apps",
-			UID:         types.UID("cross-uid"),
-			Labels:      map[string]string{"source": "alpha"},
-			Annotations: map[string]string{"deploy": "cross"},
-			Finalizers:  []string{"migraine.gorangers.dev/migration-protection"},
-		},
+		Name:        "cross-spoke",
+		Namespace:   "apps",
+		UID:         types.UID("cross-uid"),
+		Labels:      map[string]string{"source": "alpha"},
+		Annotations: map[string]string{"deploy": "cross"},
+		Finalizers:  []string{"migraine.gorangers.dev/migration-protection"},
 		Spec: v1alpha1.MigraineReleaseSpec{
 			TagFrom: &v1alpha1.TagFrom{
 				ConfigMapKeyRef: v1alpha1.ConfigMapKeyRef{Name: "release", Key: "tag"},

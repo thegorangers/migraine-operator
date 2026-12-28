@@ -4,7 +4,7 @@ Thanks for your interest. This is a small, solo-maintained project — keep PRs 
 
 ## Prerequisites
 
-- Go 1.26+ (see `go.mod`)
+- Go 1.27+ (see `go.mod`)
 - Docker (envtest assets + e2e via kind)
 - kubebuilder toolchain (`make` installs `setup-envtest`, `controller-gen`, etc. via `bin/`)
 - `kubectl`, `kustomize`
@@ -19,7 +19,7 @@ make manifests     # regenerate CRDs / RBAC / webhook manifests
 make generate      # regenerate deepcopy
 make test          # unit + envtest (controller integration)
 make test-e2e      # e2e via kind (test/e2e/, ginkgo)
-make lint          # golangci-lint v2.12.2
+make lint          # golangci-lint v2.16.0
 make lint-fix      # autofix where possible
 make verify-docs   # all Markdown links, examples, make targets, and condition reasons
 make scan-secrets  # pinned Gitleaks v8.30.1 full-history + current-tree scan (redacted)
@@ -34,7 +34,7 @@ Run `make manifests generate` after touching any `*_types.go` or kubebuilder mar
 
 ## Code style
 
-- `gofmt` + `golangci-lint v2.12.2` (config in `.golangci.yml`). `make lint` must be clean.
+- `gofmt` + `golangci-lint v2.16.0` (config in `.golangci.yml`). `make lint` must be clean.
 - Standard Go naming. Exported identifiers get doc comments.
 - Keep controllers thin; push logic into helpers that are unit-testable with `client/fake`.
 

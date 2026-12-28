@@ -413,21 +413,15 @@ func buildMigrationJob(
 		volumes = []corev1.Volume{
 			{
 				Name: "migrations-raw",
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{
-							// Mount the immutable per-attempt snapshot created from
-							// the validated bytes, never the mutable source ConfigMap.
-							Name: sourceSnapshotConfigMapName(jobName),
-						},
-					},
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					// Mount the immutable per-attempt snapshot created from
+					// the validated bytes, never the mutable source ConfigMap.
+					Name: sourceSnapshotConfigMapName(jobName),
 				},
 			},
 			{
-				Name: migrationsVolumeName,
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{},
-				},
+				Name:     migrationsVolumeName,
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		}
 		initContainers = []corev1.Container{{
@@ -464,10 +458,8 @@ func buildMigrationJob(
 			VolumeMounts: []corev1.VolumeMount{migrationsMount},
 		}}
 		volumes = []corev1.Volume{{
-			Name: migrationsVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{},
-			},
+			Name:     migrationsVolumeName,
+			EmptyDir: &corev1.EmptyDirVolumeSource{},
 		}}
 	}
 
@@ -487,23 +479,19 @@ func buildMigrationJob(
 		volumes = append(volumes,
 			corev1.Volume{
 				Name: historyRawVolumeName,
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{
-							Name: HistoryConfigMapName(release.Name, historyHash),
-						},
-						// Optional matters: without it a missing archive leaves
-						// the pod in ContainerCreating indefinitely — a hang
-						// rather than a failure — and the archive is
-						// legitimately absent on a first deploy, with history
-						// disabled, or after eviction.
-						Optional: new(true),
-					},
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					Name: HistoryConfigMapName(release.Name, historyHash),
+					// Optional matters: without it a missing archive leaves
+					// the pod in ContainerCreating indefinitely — a hang
+					// rather than a failure — and the archive is
+					// legitimately absent on a first deploy, with history
+					// disabled, or after eviction.
+					Optional: new(true),
 				},
 			},
 			corev1.Volume{
-				Name:         historyVolumeName,
-				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+				Name:     historyVolumeName,
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		)
 
@@ -537,20 +525,18 @@ func buildMigrationJob(
 	}
 
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      jobName,
-			Namespace: release.Namespace,
-			Labels: map[string]string{
-				labelRelease: release.Name,
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       releaseKind,
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
+		Name:      jobName,
+		Namespace: release.Namespace,
+		Labels: map[string]string{
+			labelRelease: release.Name,
 		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       releaseKind,
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            &backoffLimit,
 			TTLSecondsAfterFinished: &ttl,
@@ -579,10 +565,8 @@ func buildMigrationJob(
 							Name: "MIGRAINE_DSN",
 							ValueFrom: &corev1.EnvVarSource{
 								SecretKeyRef: &corev1.SecretKeySelector{
-									LocalObjectReference: corev1.LocalObjectReference{
-										Name: release.Spec.DSN.SecretRef.Name,
-									},
-									Key: release.Spec.DSN.SecretRef.Key,
+									Name: release.Spec.DSN.SecretRef.Name,
+									Key:  release.Spec.DSN.SecretRef.Key,
 								},
 							},
 						}},

@@ -6,21 +6,18 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
 func newHelmSecret(name, ns, release, status, version string, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: ns,
-			Labels: map[string]string{
-				"owner":   "helm",
-				"name":    release,
-				"status":  status,
-				"version": version,
-			},
+		Name:      name,
+		Namespace: ns,
+		Labels: map[string]string{
+			"owner":   "helm",
+			"name":    release,
+			"status":  status,
+			"version": version,
 		},
 		Type: "helm.sh/release.v1",
 		Data: data,
@@ -46,8 +43,7 @@ func TestFindLatestDeployedReturnsTheOneDeployed(t *testing.T) {
 func TestFindLatestDeployedNotFound(t *testing.T) {
 	kc := fake.NewClientset()
 	_, err := FindLatestDeployed(context.Background(), kc, "ns", "missing")
-	var nf *NotFoundError
-	if !errors.As(err, &nf) {
+	if _, ok := errors.AsType[*NotFoundError](err); !ok {
 		t.Fatalf("expected NotFoundError, got %T %v", err, err)
 	}
 }
@@ -60,8 +56,7 @@ func TestFindLatestDeployedMultipleDeployedIsError(t *testing.T) {
 		newHelmSecret("sh.helm.release.v1.foo.v2", "ns", "foo", "deployed", "2", nil),
 	)
 	_, err := FindLatestDeployed(context.Background(), kc, "ns", "foo")
-	var ad *AmbiguousDeployedError
-	if !errors.As(err, &ad) {
+	if _, ok := errors.AsType[*AmbiguousDeployedError](err); !ok {
 		t.Fatalf("expected AmbiguousDeployedError, got %T %v", err, err)
 	}
 }

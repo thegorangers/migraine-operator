@@ -45,24 +45,22 @@ func (r *MigraineReleaseReconciler) ensureSourceSnapshot(
 
 	name := sourceSnapshotConfigMapName(jobName)
 	snapshot := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: release.Namespace,
-			Labels: map[string]string{
-				labelRelease:        release.Name,
-				labelSourceSnapshot: labelValueTrue,
-			},
-			Annotations: map[string]string{
-				annotationRunFingerprint: fingerprint,
-			},
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: migrav1.GroupVersion.String(),
-				Kind:       releaseKind,
-				Name:       release.Name,
-				UID:        release.UID,
-				Controller: new(true),
-			}},
+		Name:      name,
+		Namespace: release.Namespace,
+		Labels: map[string]string{
+			labelRelease:        release.Name,
+			labelSourceSnapshot: labelValueTrue,
 		},
+		Annotations: map[string]string{
+			annotationRunFingerprint: fingerprint,
+		},
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: migrav1.GroupVersion.String(),
+			Kind:       releaseKind,
+			Name:       release.Name,
+			UID:        release.UID,
+			Controller: new(true),
+		}},
 		Immutable: new(true),
 		Data:      sourceData,
 	}

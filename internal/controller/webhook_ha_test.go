@@ -124,7 +124,7 @@ func TestNonLeaderWebhookCertRotation(t *testing.T) {
 	caPEM, caKeyPEM, certPEM, keyPEM, err := webhookcert.GenerateChain(dnsName, extraDNS)
 	require.NoError(t, err)
 	sec := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: secretKey.Namespace, Name: secretKey.Name},
+		Namespace: secretKey.Namespace, Name: secretKey.Name,
 		Data: map[string][]byte{
 			"ca.crt":  caPEM,
 			"ca.key":  caKeyPEM,
@@ -359,7 +359,7 @@ func postAdmissionVerified(t *testing.T, port int, caPEM []byte) *http.Response 
 	pool := x509.NewCertPool()
 	require.True(t, pool.AppendCertsFromPEM(caPEM))
 	rev := &admissionv1.AdmissionReview{
-		TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"},
+		APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview",
 		Request: &admissionv1.AdmissionRequest{
 			UID:       "rotation-uid",
 			Kind:      metav1.GroupVersionKind{Group: "migraine.gorangers.dev", Version: "v1beta1", Kind: "MigraineRelease"},
@@ -447,10 +447,8 @@ func genCertDir(t *testing.T) string {
 func postAdmission(t *testing.T, port int) (*http.Response, string) {
 	t.Helper()
 	rev := &admissionv1.AdmissionReview{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: "admission.k8s.io/v1",
-			Kind:       "AdmissionReview",
-		},
+		APIVersion: "admission.k8s.io/v1",
+		Kind:       "AdmissionReview",
 		Request: &admissionv1.AdmissionRequest{
 			UID: "test-uid",
 			Kind: metav1.GroupVersionKind{

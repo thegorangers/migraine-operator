@@ -88,12 +88,10 @@ func TestReconcile_LongRunningMigrationIsReported(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-wedged",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-wedged"),
-		},
-		Status: batchv1.JobStatus{StartTime: &start},
+		Name:      "test-migrations-migrate-wedged",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-wedged"),
+		Status:    batchv1.JobStatus{StartTime: &start},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,
@@ -128,12 +126,10 @@ func TestReconcile_NormalMigrationKeepsRunningReason(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-1 * time.Minute))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-migrations-migrate-fresh",
-			Namespace: release.Namespace,
-			UID:       types.UID("uid-fresh"),
-		},
-		Status: batchv1.JobStatus{StartTime: &start},
+		Name:      "test-migrations-migrate-fresh",
+		Namespace: release.Namespace,
+		UID:       types.UID("uid-fresh"),
+		Status:    batchv1.JobStatus{StartTime: &start},
 	}
 	release.Status = migrav1.MigraineReleaseStatus{
 		Phase:          migrav1.PhaseRunning,
@@ -160,9 +156,9 @@ func TestClassifyRunningJob_DeadlineBeatsRunningLong(t *testing.T) {
 	release := newTestRelease()
 	start := metav1.NewTime(time.Now().Add(-2 * time.Hour))
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: "j", Namespace: release.Namespace},
-		Spec:       batchv1.JobSpec{ActiveDeadlineSeconds: new(int64(60))},
-		Status:     batchv1.JobStatus{StartTime: &start},
+		Name: "j", Namespace: release.Namespace,
+		Spec:   batchv1.JobSpec{ActiveDeadlineSeconds: new(int64(60))},
+		Status: batchv1.JobStatus{StartTime: &start},
 	}
 
 	r, _ := newReconciler(release)
