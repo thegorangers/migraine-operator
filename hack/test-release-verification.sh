@@ -171,7 +171,7 @@ printf 'PASS: Kind smoke pins verified digest and runs loaded tarball tag\n'
 # provenance attestations plus the checksum signature, never JSON well-formedness alone.
 WF_VERIFY="$REPO_ROOT/.github/workflows/release-verify.yml"
 for needle in \
-  'cosign verify-attestation --type slsaprovenance1' \
+  'gh attestation verify' \
   'cosign verify-attestation --type spdxjson' \
   'cosign verify-blob' \
   'cosign-release: v3.0.6'; do
@@ -259,4 +259,5 @@ grep -qF 'hack/render-release-bundle.sh' "$REPO_ROOT/hack/release-dry-run.sh" \
   || { echo "FAIL: release-dry-run.sh must exercise the release-bundle render contract" >&2; exit 1; }
 printf 'PASS: release.yml and release-dry-run.sh wired to the shared full-ref bundle contract\n'
 
+bash "$REPO_ROOT/hack/test-post-release.sh"
 printf 'All release-verification self-tests passed.\n'
