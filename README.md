@@ -1,11 +1,16 @@
-# migraine-operator
+# Migraine Operator
 
-K8s operator for atomic, GitOps-native database migrations. Runs [migraine](https://github.com/thegorangers/migraine) CLI via Jobs, tracks migration status in CRD, and integrates with Flux/ArgoCD health checks.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="static/images/migraine-operator-dark.svg">
+  <img src="static/images/migraine-operator.svg" alt="Migraine Operator" width="480">
+</picture>
+
+Migraine Operator runs PostgreSQL migrations as Kubernetes Jobs using the [Migraine CLI](https://github.com/thegorangers/migraine). It records each attempt in `MigraineRelease` so Flux and Argo CD can check whether a deployment is ready.
 
 ## How it works
 
 1. Define a `MigraineRelease` resource with `tagFrom`, `migrationTagFrom`, and (recommended) `deployIdFrom` pointing to a ConfigMap
-2. CI deploy job updates the ConfigMap with the new image tag, migration tag (from `changelog.yml`), and a per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`)
+2. CI updates the ConfigMap with the image tag, the target migration tag (for example, from `migrations/VERSION`), and a per-deploy nonce (e.g. `${CI_PIPELINE_ID}-${CI_JOB_ID}`)
 3. Operator detects ConfigMap change, creates a Job: `migraine apply --tag <migrationTag>`. Job name hash includes `deployId` so CI retries produce unique Jobs (see [Rollback-retry safety](#rollback-retry-safety))
 4. CLI applies forward migrations (up) or rollback (down) based on the tag vs DB state
 5. Status conditions report success/failure — Flux kstatus and ArgoCD health checks react accordingly
@@ -282,7 +287,7 @@ and launches the new desired state on the next reconcile. See
 
 Phase=Failed, reason `MigrationTagEmpty`: `migrationTagFrom` is configured but the ConfigMap key is missing or empty.
 
-**Fix:** Ensure `migrations/changelog.yml` has a `version:` field in the service repo, and redeploy.
+**Fix:** Check the ConfigMap name and key in `migrationTagFrom`. Have CI write a non-empty target tag to that key, then redeploy.
 
 ### Stuck in Pending
 
@@ -330,6 +335,10 @@ Common causes: SQL errors in migration files, database connection issues, permis
 
     make install   # Install CRDs
     make run       # Run controller outside cluster
+
+## Logo
+
+[Operator Frame artwork and usage guidelines](docs/brand.md)
 
 ## License
 

@@ -236,8 +236,8 @@ After a forced delete, check `pg_stat_activity`, `migraine_revisions`, and
 ## Guarantee-to-test evidence
 
 Re-validated during the final joint Gate E wave (2026-12-19) against CLI
-`51962d1` (pinned in `Makefile` and `test-e2e.yml`) and the Gate E Operator
-candidate. Unit and envtest rows run via `make test` (which also runs
+`51962d1` and the Gate E Operator candidate. The current `Makefile` and
+`test-e2e.yml` pin CLI `v2.0.0-rc.2` (`5f16242`). Unit and envtest rows run via `make test` (which also runs
 `hack/test-kustomize.sh`, including served-version webhook rule checks, and
 `hack/verify-docs.sh`); Kind rows run via `make test-e2e` in an isolated Kind
 cluster covering the Ginkgo lifecycle/upgrade/webhook-rotation specs plus the

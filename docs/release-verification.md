@@ -28,123 +28,96 @@ A release candidate (`vX.Y.Z-rcN`) is marked as a GitHub prerelease and never mo
 4. Runs `make release-dry-run` (`hack/release-dry-run.sh`). This extracts `git archive HEAD` into a temporary directory, builds both release images (`migraine-operator` and `migrainectl`) plus the `migrainectl` binary archives with `ko build --push=false` and `go build`, renders `dist/install.yaml` through the same `hack/render-release-bundle.sh` full-reference contract used by `release-bundle`, writes the SPDX SBOMs, SLSA provenance statements, and `checksums.txt`, and signs the checksums, SBOMs, and provenance with an ephemeral throwaway cosign key. It pushes nothing and uses no real signing identity or repository secret.
 5. Scans Go dependencies with `govulncheck` (`make scan-deps`), scans the full Git history (`--all`) and the exact staged Git index blobs (plus non-ignored untracked files) with pinned Gitleaks `v8.30.1` (`make scan-secrets`, checksum-verified CLI, `--redact=100`), and scans the source tree, manifests, and the built operator and migrainectl container image tarballs with Trivy (`vuln,secret,misconfig`, failing on CRITICAL and HIGH findings whether or not an upstream fix exists).
 
-After the image release, the digest-pinned bundle (`release-bundle`), and all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt` (covering `install.yaml` and the `migrainectl` archives), signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release. Post-release, `release-verify.yml` verifies the cosign image signatures, `slsaprovenance1` and `spdxjson` attestations (including subject-digest and release-SBOM equality), and the `checksums.txt` Sigstore bundle plus its explicit `install.yaml` digest-pin check.
-
-The same verifier runs in `test.yml` on every pull request, followed by `hack/smoke-kind-candidate.sh`, which creates a fresh Kind cluster, loads the dry-run image archive, applies the digest-pinned bundle, waits for the controller rollout and webhook CA injection, and runs `kubectl apply --dry-run=server` on the sample `MigraineRelease`.
+After the image release, the digest-pinned bundle (`release-bundle`), and all four binary matrix legs upload, `release-checksums` builds the complete `checksums.txt` (covering `install.yaml` and the `migrainectl` archives), signs it with keyless cosign (`checksums.txt.sigstore.json`), records a GitHub artifact attestation with `actions/attest`, and attaches both files to the release. After publication, [Release verify](../.github/workflows/release-verify.yml) checks the published assets. Pull requests run a separate dry run and Kind smoke test against locally built candidate artifacts on the runner.
 
 ## Verifying a published release as a consumer
 
-Replace `<tag>` (for example `v2.0.0-rc.1`) with the release you intend to deploy.
+From the [Release verify workflow](https://github.com/thegorangers/migraine-operator/actions/workflows/release-verify.yml), select **Run workflow**, choose `main` and enter the existing Operator tag, including the `v`. This checks the release without publishing anything.
 
-### 1. Verify checksums and binary archives
+To check the same assets yourself, use Bash in an empty directory with GitHub CLI, Docker Buildx, Cosign v3.0.6, jq, GNU coreutils and awk. Authenticate with GitHub and GHCR first. Replace the example tag with a published Operator version. Stop if any command fails.
+
+The commands resolve each image once and check its signature, SLSA provenance and signed SPDX data against that digest. They also verify the signed checksums for the installer and Linux amd64 archive, and look for the verified Operator digest in the installer.
 
 ```bash
-gh release download <tag> --repo thegorangers/migraine-operator \
-  --pattern 'install.yaml' --pattern 'migrainectl_*_linux_amd64.tar.gz' \
+set -euo pipefail
+GIT_TAG=v2.0.0-rc.1
+IMAGE_TAG=${GIT_TAG#v}
+REPO=thegorangers/migraine-operator
+ISSUER=https://token.actions.githubusercontent.com
+gh release download "$GIT_TAG" --repo "$REPO" \
+  --pattern 'sbom-*.spdx.json' \
+  --pattern 'install.yaml' \
+  --pattern "migrainectl_${GIT_TAG#v}_linux_amd64.tar.gz" \
   --pattern 'checksums.txt*'
 
+set -euo pipefail
+# Verify signature, SLSA provenance v1 attestation, and SPDX SBOM
+# attestation against the immutable index digest, then assert the
+# attested predicates actually cover that digest and match the
+# SBOM files attached to the GitHub release.
+identity="https://github.com/thegorangers/migraine-operator/.github/workflows/release.yml@refs/tags/${GIT_TAG}"
+for image in migraine-operator migrainectl; do
+  repo="ghcr.io/thegorangers/${image}"
+  sbom_asset="sbom-${image#migraine-}.spdx.json"
+  ref="${repo}:${IMAGE_TAG}"
+
+  digest=$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest}}' | jq -ers 'if length == 1 then .[0].digest else error("ambiguous digest") end')
+  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "::error::could not resolve immutable digest for ${ref}: ${digest}"
+    exit 1
+  fi
+  pinned="${repo}@${digest}"
+  cosign verify --certificate-identity "$identity" --certificate-oidc-issuer "$ISSUER" "$pinned"
+  if [[ $image == migraine-operator ]]; then
+    printf '%s\n' "$digest" > operator.digest
+  fi
+  echo "Verifying SLSA provenance attestation: ${pinned}"
+  timeout 180s gh attestation verify "oci://${pinned}" --bundle-from-oci \
+    --repo thegorangers/migraine-operator --cert-identity "$identity" \
+    --predicate-type https://slsa.dev/provenance/v1
+
+  echo "Verifying SPDX SBOM attestation: ${pinned}"
+  timeout 180s cosign verify-attestation --type spdxjson \
+    --certificate-identity "$identity" \
+    --certificate-oidc-issuer "${ISSUER}" \
+    "${pinned}" > verified-sbom.jsonl
+  jq -es --arg d "${digest#sha256:}" --slurpfile asset "$sbom_asset" '
+    ($asset | length == 1) and any(.[];
+      (.payload | @base64d | fromjson) as $s |
+      $s.predicateType == "https://spdx.dev/Document" and
+      any($s.subject[]; .digest.sha256 == $d) and
+      ($s.predicate.spdxVersion | startswith("SPDX-")) and
+      ($s.predicate.packages | type == "array" and length > 0) and
+      $s.predicate == $asset[0])
+  ' verified-sbom.jsonl >/dev/null \
+    || { echo "::error::release SBOM ${sbom_asset} differs from the signed SBOM attestation"; exit 1; }
+done
+
+set -euo pipefail
 cosign verify-blob \
   --bundle checksums.txt.sigstore.json \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity "https://github.com/thegorangers/migraine-operator/.github/workflows/release.yml@refs/tags/${GIT_TAG}" \
+  --certificate-oidc-issuer "${ISSUER}" \
   checksums.txt
-
-sha256sum --strict --ignore-missing --check checksums.txt
-grep -E '  (install\.yaml|migrainectl_[^/]*_linux_amd64\.tar\.gz)$' checksums.txt | sha256sum --strict --check -
+for asset in install.yaml "migrainectl_${GIT_TAG#v}_linux_amd64.tar.gz"; do
+  awk -v file="$asset" '$2 == file {print; n++} END {exit n != 1}' checksums.txt | sha256sum --strict --check -
+done
+digest=$(cat operator.digest)
+[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+grep -Ex '[[:space:]]*image: ghcr\.io/thegorangers/migraine-operator(:[^[:space:]@]+)?@'"$digest"'[[:space:]]*' install.yaml
+echo "Verified signed checksums and digest-pinned install.yaml for ${GIT_TAG}"
 ```
 
-Any non-zero exit means the download was altered or truncated; stop and do not install it. Inspect `install.yaml` to confirm its controller image is pinned to the published `@sha256:` index digest before applying it.
+### Clean Kind install and smoke check
 
-### 2. Verify the container image signature and SBOM
-
-Log in to GHCR if the package is not public for anonymous pulls, then verify the keyless signature against the `release.yml` workflow identity:
-
-```bash
-cosign verify \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/thegorangers/migraine-operator:<version>
-
-cosign verify-attestation \
-  --type spdxjson \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/thegorangers/migraine-operator:<version>
-```
-
-### 3. Verify build provenance
-
-Verify the SLSA v1 provenance attestation attached to the image digest (or use `gh attestation verify --repo thegorangers/migraine-operator oci://ghcr.io/thegorangers/migraine-operator:<version>`):
-
-```bash
-cosign verify-attestation \
-  --type slsaprovenance1 \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/thegorangers/migraine-operator:<version>
-
-gh attestation verify \
-  --repo thegorangers/migraine-operator \
-  oci://ghcr.io/thegorangers/migraine-operator:<version>
-```
-
-`cosign verify-attestation` only proves that *an* attestation of that type is
-signed by the release workflow. Two separate checks bind the artifacts to the
-image you are deploying, as `release-verify.yml` does:
-
-1. **SLSA subject-digest check** — proves the signed build-provenance
-   statement names the exact multi-arch image digest you resolved.
-2. **SBOM attestation equality** — proves the SPDX SBOM predicate signed into
-   the registry matches the `sbom-operator.spdx.json` asset attached to the
-   GitHub release (the subject check above does **not** compare SBOM contents).
-
-```bash
-REPO=ghcr.io/thegorangers/migraine-operator
-REF="$REPO:<version>"
-IDENTITY='^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$'
-ISSUER=https://token.actions.githubusercontent.com
-DIGEST=$(docker buildx imagetools inspect "$REF" --format '{{json .Manifest}}' | jq -r '.digest')
-PINNED="$REPO@$DIGEST"
-
-# 1. Provenance subject must cover the resolved image index digest.
-cosign verify-attestation --type slsaprovenance1 \
-  --certificate-identity-regexp "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER" "$PINNED"
-cosign download attestation --predicate-type=https://slsa.dev/provenance/v1 "$PINNED" \
-  | jq -e --arg d "${DIGEST#sha256:}" 'any(.payload | @base64d | fromjson | .subject[]?.digest.sha256; . == $d)' >/dev/null
-
-# 2. Signed SPDX SBOM attestation must equal the release's SBOM asset.
-#    (Download sbom-operator.spdx.json from the GitHub release first if needed:
-#     gh release download v<version> --repo thegorangers/migraine-operator \
-#       --pattern 'sbom-operator.spdx.json')
-cosign verify-attestation --type spdxjson \
-  --certificate-identity-regexp "$IDENTITY" \
-  --certificate-oidc-issuer "$ISSUER" "$PINNED"
-cosign download attestation --predicate-type=https://spdx.dev/Document "$PINNED" \
-  | jq -r 'select(.payloadType=="application/vnd.in-toto+json") | .payload | @base64d | fromjson | .predicate' \
-  > attested-sbom.spdx.json
-diff <(jq -S . sbom-operator.spdx.json) <(jq -S . attested-sbom.spdx.json)
-```
-
-Record the resolved digest from `cosign` or `docker buildx imagetools inspect` and pin it in your cluster manifests:
-
-```bash
-INDEX_DIGEST=$(docker buildx imagetools inspect ghcr.io/thegorangers/migraine-operator:<version> \
-  --format '{{json .Manifest}}' | jq -r '.digest')
-OPERATOR_IMAGE_REF="ghcr.io/thegorangers/migraine-operator@${INDEX_DIGEST}"
-make build-installer IMG="$OPERATOR_IMAGE_REF"
-```
-
-### 4. Clean Kind install and smoke check
+Use the verified `install.yaml` from the download directory. Set `SAMPLE` to the absolute path of `config/samples/migraine_v1_migrainerelease.yaml` in the corresponding Operator checkout.
 
 ```bash
 kind create cluster --name migraine-release-check
-kubectl apply -f dist/install.yaml
-kubectl -n migraine-operator-system rollout status deployment/migraine-operator-controller-manager --timeout=180s
-kubectl apply --dry-run=server -f config/samples/migraine_v1_migrainerelease.yaml
+kubectl --context kind-migraine-release-check apply -f ./install.yaml
+kubectl --context kind-migraine-release-check -n migraine-operator-system rollout status deployment/migraine-operator-controller-manager --timeout=180s
+kubectl --context kind-migraine-release-check apply --dry-run=server -f "${SAMPLE:?Set SAMPLE to the v1 sample path}"
 ```
-
-The server-side dry-run exercises the validating and conversion webhooks, which fail closed until the operator populates the `webhook-server-cert` secret and the CRD CA bundle.
 
 ## Running the checks locally
 

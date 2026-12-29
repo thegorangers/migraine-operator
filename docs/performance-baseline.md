@@ -1,8 +1,8 @@
 # Performance baseline: large catalogues and long-running migrations
 
 > **Measurement record (historical commits):** the numbers below were captured
-> on Operator commit `1b811f1` and migraine CLI commit `69d0d86`. The final
-> `v2.0.0-rc.1` candidate pins CLI commit `51962d1` (`Makefile`
+> on Operator commit `1b811f1` and migraine CLI commit `69d0d86`. The current
+> Operator CI pins CLI `v2.0.0-rc.2` at commit `5f16242` (`Makefile`
 > `MIGRAINE_CLI_REF`); re-run the same harness when changing the reconciler or
 > CLI rather than treating these figures as a live benchmark of every commit.
 

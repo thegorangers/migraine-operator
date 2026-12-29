@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>Migraine Operator</title><g transform="translate(-32.51 -32.51) scale(1.254)">
+  <defs
+     id="defs5" />
+  <g
+     fill="none"
+     stroke="#111827"
+     stroke-width="20"
+     stroke-linejoin="round"
+     id="g2">
+    <path
+       style="baseline-shift:baseline;display:inline;overflow:visible;vector-effect:none;fill:#111827;stroke:none;stroke-linejoin:miter;enable-background:accumulate;opacity:1"
+       d="M 40,38 A 10.001,10.001 0 0 0 30,48 v 160 a 10.001,10.001 0 0 0 10,10 H 72 V 198 H 50 V 58 H 72 V 38 Z"
+       id="path1" />
+    <path
+       style="baseline-shift:baseline;display:inline;overflow:visible;vector-effect:none;fill:#111827;stroke:none;stroke-linejoin:miter;enable-background:accumulate;opacity:1"
+       d="m 184,38 v 20 h 22 v 140 h -22 v 20 h 32 a 10.001,10.001 0 0 0 10,-10 V 48 A 10.001,10.001 0 0 0 216,38 Z"
+       id="path2" />
+  </g>
+  <g
+     transform="translate(57.6 57.6) scale(.55)"
+     id="g5">
+    <g
+       transform="rotate(-35 128 128)"
+       id="g4">
+      <path
+         fill="#4F46E5"
+         d="M72 88H116L96 168H72C49 168 32 151 32 128S49 88 72 88Z"
+         id="path3" />
+      <path
+         fill="#06B6D4"
+         d="M148 88H184C207 88 224 105 224 128S207 168 184 168H128Z"
+         id="path4" />
+    </g>
+  </g>
+</g></svg>

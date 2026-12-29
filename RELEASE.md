@@ -19,36 +19,7 @@
 
 Every image published from v1.2.0 onward is signed via Sigstore keyless signing (GitHub Actions OIDC → Fulcio → Rekor). No public key to distribute — verification checks the OIDC identity of the workflow that produced it.
 
-Verify the image signature:
-
-```bash
-cosign verify \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/thegorangers/migraine-operator:<tag>
-```
-
-Verify + inspect the SBOM attestation:
-
-```bash
-cosign verify-attestation \
-  --type spdxjson \
-  --certificate-identity-regexp '^https://github.com/thegorangers/migraine-operator/\.github/workflows/release\.yml@refs/tags/v.*$' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  ghcr.io/thegorangers/migraine-operator:<tag>
-```
-
-Verify the SLSA v1 build-provenance attestation the same way
-(`--type slsaprovenance1`), and verify the `install.yaml` bundle before
-applying it: download `install.yaml` and `checksums.txt*`, check the Sigstore
-bundle (`checksums.txt.sigstore.json`) with `cosign verify-blob`, confirm
-`install.yaml` matches `checksums.txt`, and inspect that its image reference
-is pinned by the published `@sha256:` index digest. The complete copy-paste
-consumer procedure is in
-[`docs/release-verification.md`](docs/release-verification.md).
-
-A non-zero exit from any of these commands means the artifact is **not** a
-genuine release artifact — do not deploy it.
+Use [Release verify](https://github.com/thegorangers/migraine-operator/actions/workflows/release-verify.yml) on `main` to check an existing Operator tag without republishing. Follow the [consumer verification guide](docs/release-verification.md) to verify both images, the installer and the Linux amd64 archive independently. If verification fails, stop before deploying and investigate the failure.
 
 ## Semver discipline
 
