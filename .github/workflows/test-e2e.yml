@@ -24,7 +24,15 @@ jobs:
           # leaves the v1.6.0 tag absent on branch and PR checkouts.
           fetch-depth: 0
 
+      - name: Select PR checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash hack/docs-only.sh >> "$GITHUB_OUTPUT"
+
       - name: Verify v1.6.0 upgrade baseline is available
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           if ! git rev-parse --verify --quiet 'refs/tags/v1.6.0^{commit}' >/dev/null; then
             echo "::error::Tag v1.6.0 is missing (shallow checkout?). The upgrade e2e requires fetch-depth: 0 or an explicit fetch of refs/tags/v1.6.0."
@@ -35,6 +43,7 @@ jobs:
       # The real-PostgreSQL scenarios build the migration image from the exact
       # CLI commit pinned in MIGRAINE_CLI_REF (Makefile) and verify its HEAD.
       - name: Checkout pinned migraine CLI source
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/checkout@v7
         with:
           repository: thegorangers/migraine
@@ -43,17 +52,20 @@ jobs:
           persist-credentials: false
 
       - name: Fetch legacy CLI upgrade baseline
+        if: steps.scope.outputs.docs_only != 'true'
         working-directory: .ci/migraine-cli
         # TestUpgradePreviousCLITrackingSchema runs git archive v1.3.0. A
         # pinned commit checkout does not otherwise include historical tags.
         run: git fetch --no-tags --depth=1 origin tag v1.3.0
 
       - name: Setup Go
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Check go.mod is tidy
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           go mod tidy
           if ! git diff --quiet -- go.mod go.sum; then
@@ -66,6 +78,7 @@ jobs:
         run: make verify-docs
 
       - name: Install pinned Kind CLI (v0.30.0)
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           ARCH=$(go env GOARCH)
           curl -fsSLo ./kind "https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-${ARCH}"
@@ -78,6 +91,7 @@ jobs:
           sudo mv ./kind /usr/local/bin/kind
 
       - name: Verify kind installation
+        if: steps.scope.outputs.docs_only != 'true'
         run: kind version
 
       # Runs the isolated Kind suite in test/e2e:
@@ -89,6 +103,7 @@ jobs:
       #   - connection-loss fault injection + repair, operator crash/Job deletion,
       #     finalizer/force-delete, HA during live migration, and CLI schema upgrade
       - name: Running Test e2e (subject-matter, HA rotation, v1.6.0 upgrade, and joint PostgreSQL flows)
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           MIGRAINE_CLI_ROOT: ${{ github.workspace }}/.ci/migraine-cli
           # Shared CI runners need a separately measured latency budget. Local
@@ -97,5 +112,5 @@ jobs:
         run: make test-e2e
 
       - name: Clean up Kind cluster on failure
-        if: failure()
+        if: failure() && steps.scope.outputs.docs_only != 'true'
         run: make cleanup-test-e2e

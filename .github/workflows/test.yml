@@ -12,8 +12,21 @@ jobs:
     steps:
       - name: Clone the code
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Select PR checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash hack/docs-only.sh >> "$GITHUB_OUTPUT"
+
+      - name: Test CI selection
+        run: bash hack/test-docs-only.sh
 
       - name: Setup Go
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -25,6 +38,7 @@ jobs:
       # what keeps the committed copies trustworthy. Runs before the tests so a
       # drift failure is not buried under test output.
       - name: Check generated manifests and deepcopy are current
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           make manifests generate
           if ! git diff --quiet -- config api; then
@@ -36,6 +50,7 @@ jobs:
       # `go mod tidy` on its own proves nothing: it rewrites go.mod and the job
       # moves on. Failing on the diff is what makes it a gate.
       - name: Check go.mod is tidy
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           go mod tidy
           if ! git diff --quiet -- go.mod go.sum; then
@@ -48,6 +63,7 @@ jobs:
       # high-availability and namespaced modes, and the documentation/example
       # release gate (hack/verify-docs.sh).
       - name: Running Tests
+        if: steps.scope.outputs.docs_only != 'true'
         run: make test
 
       # Explicit release-gate step: examples use apiVersion v1, every `make`
@@ -57,7 +73,7 @@ jobs:
         run: make verify-docs
 
       - name: Upload coverage to Codecov
-        if: always()
+        if: always() && steps.scope.outputs.docs_only != 'true'
         uses: codecov/codecov-action@v6
         with:
           files: ./cover.out
@@ -66,7 +82,7 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-  # Consumer-like dry-run on every PR: build the candidate without pushing,
+  # Consumer-like dry-run for code changes: build the candidate without pushing,
   # verify checksums/SBOM/provenance/negative fixtures, and install the
   # digest-pinned bundle into a fresh Kind cluster for a smoke apply.
   release-verification:
@@ -75,31 +91,46 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Select PR checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash hack/docs-only.sh >> "$GITHUB_OUTPUT"
 
       - name: Setup Go
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Install ko and cosign (pinned)
+        if: steps.scope.outputs.docs_only != 'true'
         uses: ko-build/setup-ko@v0.10
         with:
           version: v0.19.2
 
       - name: Install cosign
+        if: steps.scope.outputs.docs_only != 'true'
         uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.0.6
 
       - name: Run release-verification negative fixtures
+        if: steps.scope.outputs.docs_only != 'true'
         run: make test-release-verification
 
       - name: Build dry-run candidate without publishing
+        if: steps.scope.outputs.docs_only != 'true'
         env:
           RELEASE_DRY_RUN_TARGETS: linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
         run: make release-dry-run RELEASE_DRY_RUN_DIR="${{ runner.temp }}/candidate"
 
       - name: Scan built operator container image with Trivy
+        if: steps.scope.outputs.docs_only != 'true'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
@@ -110,6 +141,7 @@ jobs:
           exit-code: '1'
 
       - name: Scan built migrainectl container image with Trivy
+        if: steps.scope.outputs.docs_only != 'true'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
@@ -120,6 +152,7 @@ jobs:
           exit-code: '1'
 
       - name: Verify candidate in a clean Kind cluster and smoke apply
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           export PATH="$PWD/bin:$PATH"
           hack/smoke-kind-candidate.sh "${{ runner.temp }}/candidate"
