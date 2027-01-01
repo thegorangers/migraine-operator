@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -206,6 +207,52 @@ func TestMigrationJobName_SourceIdentityIsPartOfTheIdentity(t *testing.T) {
 	changedPath := migrationJobName("svc", "v1", "", "", "", "migraine:1.0", "image=app-a:v1|path=/alt")
 	assert.NotEqual(t, base, changedRepo)
 	assert.NotEqual(t, base, changedPath)
+}
+
+func TestReconcile_DigestSource(t *testing.T) {
+	release := newTestRelease()
+	const repo = "registry.example.com:5000/team/catalogue@sha256:"
+	release.Spec.Source.Image = repo + strings.Repeat("a", 64)
+	release.Status.Phase = migrav1.PhaseApplied
+	release.Status.CurrentTag = release.Spec.Tag // legacy status without an attempt
+	r, cl := newReconciler(release)
+	ctx := context.Background()
+	req := requestFor(release)
+	var previous string
+	for _, char := range []string{"a", "b"} {
+		var current migrav1.MigraineRelease
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+		current.Spec.Source.Image = repo + strings.Repeat(char, 64)
+		require.NoError(t, cl.Update(ctx, &current))
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+		require.Equal(t, migrav1.PhaseRunning, current.Status.Phase)
+		require.NotEqual(t, previous, current.Status.JobName)
+		previous = current.Status.JobName
+		require.NotNil(t, current.Status.Attempt)
+		require.Equal(t, "image="+current.Spec.Source.Image+"|path=/migrations", current.Status.Attempt.SourceIdentity)
+		var job batchv1.Job
+		require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: previous}, &job))
+		require.Equal(t, current.Spec.Source.Image, job.Spec.Template.Spec.InitContainers[0].Image)
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+		require.NoError(t, cl.Status().Update(ctx, &job))
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+		require.Equal(t, migrav1.PhaseApplied, current.Status.Phase)
+	}
+}
+
+func TestReconcile_InvalidDigestSource(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Source.Image = "registry.example.com/catalogue@sha256:bad"
+	r, cl := newReconciler(release)
+	_, err := r.Reconcile(context.Background(), requestFor(release))
+	require.Error(t, err)
+	var jobs batchv1.JobList
+	require.NoError(t, cl.List(context.Background(), &jobs))
+	require.Empty(t, jobs.Items)
 }
 
 func TestReconcile_ImageSourceChangeWithSameTagCreatesNewJob(t *testing.T) {

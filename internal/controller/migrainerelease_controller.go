@@ -39,6 +39,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
+	"github.com/thegorangers/migraine-operator/internal/sourceimage"
 )
 
 const (
@@ -140,14 +141,17 @@ func (r *MigraineReleaseReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 	}
 
 	// 5. No-op: tag, migrationTag, migrations, and image source identity are
-	// unchanged from last success. Legacy statuses without status.attempt have
-	// no recorded source identity; every attempt recorded by this controller
-	// carries the resolved image+path so a same-tag image/path edit re-runs.
+	// unchanged from last success. A legacy status without an attempt cannot
+	// prove that a newly pinned catalogue was applied, even at the same tag.
+	sameSource := release.Status.Attempt == nil && !sourceimage.Pinned(release.Spec.Source.Image)
+	if release.Status.Attempt != nil {
+		sameSource = sourceIdentity == release.Status.Attempt.SourceIdentity
+	}
 	if release.Status.Phase == migrainev1.PhaseApplied &&
 		tag == release.Status.CurrentTag &&
 		migrationTag == release.Status.CurrentMigrationTag &&
 		(migrationsHash == "" || migrationsHash == release.Status.MigrationsHash) &&
-		(release.Status.Attempt == nil || sourceIdentity == release.Status.Attempt.SourceIdentity) {
+		sameSource {
 		log.Info("Tag matches current, nothing to do", "tag", tag)
 		return ctrl.Result{}, nil
 	}
@@ -227,6 +231,24 @@ func (r *MigraineReleaseReconciler) resolveRunInputs(
 
 	activeAttempt := observedAttempt(&release.Status)
 	runningActive := release.Status.Phase == migrainev1.PhaseRunning && activeAttempt != nil
+
+	// Existing objects may predate admission. Never create or recover a Job
+	// using an invalid digest, but keep observing any attempt already running.
+	if err := sourceimage.Validate(release.Spec.Source.Image); err != nil {
+		if runningActive {
+			res, runErr := r.reconcileRunningJob(ctx, release, activeAttempt, "", "", "", "", release.Spec.MigraineImage, "", false, nil)
+			return runInputs{}, res, true, errors.Join(err, runErr)
+		}
+		statusErr := r.updateStatus(ctx, release, func(s *migrainev1.MigraineReleaseStatus) {
+			s.Phase = migrainev1.PhaseFailed
+			setCondition(s, metav1.Condition{
+				Type: migrainev1.ConditionReady, Status: metav1.ConditionFalse,
+				Reason: migrainev1.ReasonMigrationConfigError, Message: err.Error(),
+				ObservedGeneration: release.Generation,
+			})
+		})
+		return runInputs{}, ctrl.Result{}, true, errors.Join(err, statusErr)
+	}
 
 	// 2. Resolve the effective tag.
 	tag, err := resolveTag(ctx, r.Client, release)

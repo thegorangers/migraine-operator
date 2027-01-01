@@ -50,6 +50,14 @@ func TestBuildMigrationJob_BusyboxInitImagePinnedByDigest(t *testing.T) {
 	}
 }
 
+func TestBuildMigrationJob_DigestSource(t *testing.T) {
+	release := newTestRelease()
+	release.Spec.Source.Image = "registry.example.com:5000/team/catalogue@sha256:" + strings.Repeat("a", 64)
+	job := buildMigrationJob(release, "v3", "test-job", "")
+	require.Equal(t, release.Spec.Source.Image, job.Spec.Template.Spec.InitContainers[0].Image)
+	assert.Contains(t, job.Spec.Template.Spec.Containers[0].Args, "v3")
+}
+
 func TestBuildMigrationJob_ImageSource(t *testing.T) {
 	release := newTestRelease()
 	job := buildMigrationJob(release, "", "test-job", "")

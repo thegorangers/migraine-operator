@@ -93,6 +93,29 @@ A ConfigMap is capped at 1 MiB; for large catalogues use `spec.source.image`
 (see [docs/compatibility.md](docs/compatibility.md)) rather than the default
 floating `:alpine` tag.
 
+### Pin a migration catalogue by digest
+
+For an image containing the migration files, set `source.image` to a repository
+or to `repository@sha256:<64 lowercase hex digits>`. For example, the following
+spec fragment uses a placeholder digest; replace it with the published manifest digest:
+
+```yaml
+spec:
+  tag: release-42
+  source:
+    image: registry.example.com:5000/team/catalogue@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    path: /migrations
+  dsn:
+    secretRef: {name: app-db, key: dsn}
+```
+
+The copy init container uses the pinned reference verbatim. With a bare repository
+it still pulls `repository:<resolved tag>`. Either `tag` or `tagFrom` is required
+in both modes for release identity. Do not combine an image tag and a digest.
+The catalogue image must contain `cp` and readable files. This is a runnable
+container image, not a generic OCI archive. `migraineImage` selects the CLI
+separately; `migrationTagFrom` selects the target migration version.
+
 ## CRD versions
 
 The operator serves three CRD versions under `migraine.gorangers.dev`:
