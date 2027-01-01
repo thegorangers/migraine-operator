@@ -267,6 +267,7 @@ func TestReconcile_DigestWhileRunning(t *testing.T) {
 			var job batchv1.Job
 			require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: old.JobName}, &job))
 			current.Spec.Source.Image = repo + "bad"
+			current.Generation = 2 // Simulate the API server's spec update.
 			if state == "changed" {
 				current.Spec.Source.Image = repo + strings.Repeat("b", 64)
 			}
@@ -305,6 +306,7 @@ func TestReconcile_DigestWhileRunning(t *testing.T) {
 			ready := meta.FindStatusCondition(current.Status.Conditions, migrav1.ConditionReady)
 			require.NotNil(t, ready)
 			require.Equal(t, metav1.ConditionFalse, ready.Status)
+			require.Equal(t, int64(2), ready.ObservedGeneration)
 			if state == "complete" {
 				require.Equal(t, migrav1.ReasonMigrationConfigError, ready.Reason)
 				require.Equal(t, migrav1.PhaseFailed, current.Status.Phase)
