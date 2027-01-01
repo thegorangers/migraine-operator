@@ -241,6 +241,114 @@ func TestReconcile_DigestSource(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
 		require.Equal(t, migrav1.PhaseApplied, current.Status.Phase)
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+		require.Equal(t, migrav1.PhaseApplied, current.Status.Phase)
+		require.Equal(t, previous, current.Status.JobName)
+	}
+}
+
+func TestReconcile_DigestWhileRunning(t *testing.T) {
+	const repo = "example.org/catalogue@sha256:"
+	for _, state := range []string{"active", "complete", "missing", "changed"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			release := newTestRelease()
+			release.Spec.Source.Image = repo + strings.Repeat("a", 64)
+			r, cl := newReconciler(release)
+			req := requestFor(release)
+			_, err := r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			var current migrav1.MigraineRelease
+			require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+			old := current.Status.Attempt.DeepCopy()
+			require.NotNil(t, old)
+			var job batchv1.Job
+			require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: old.JobName}, &job))
+			current.Spec.Source.Image = repo + "bad"
+			if state == "changed" {
+				current.Spec.Source.Image = repo + strings.Repeat("b", 64)
+			}
+			require.NoError(t, cl.Update(ctx, &current))
+			if state == "missing" {
+				require.NoError(t, cl.Delete(ctx, &job))
+			}
+			_, err = r.Reconcile(ctx, req)
+			if state == "changed" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			var jobs batchv1.JobList
+			require.NoError(t, cl.List(ctx, &jobs))
+			if state == "missing" {
+				require.Empty(t, jobs.Items)
+				return
+			}
+			require.Len(t, jobs.Items, 1)
+			require.Equal(t, old.JobName, jobs.Items[0].Name)
+			if state == "active" {
+				return
+			}
+			job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+			require.NoError(t, cl.Status().Update(ctx, &job))
+			_, err = r.Reconcile(ctx, req)
+			if state == "changed" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+			require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+			require.Equal(t, old.Tag, current.Status.CurrentTag)
+			require.Equal(t, old.SourceIdentity, current.Status.Attempt.SourceIdentity)
+			ready := meta.FindStatusCondition(current.Status.Conditions, migrav1.ConditionReady)
+			require.NotNil(t, ready)
+			require.Equal(t, metav1.ConditionFalse, ready.Status)
+			if state == "complete" {
+				require.Equal(t, migrav1.ReasonMigrationConfigError, ready.Reason)
+				require.Equal(t, migrav1.PhaseFailed, current.Status.Phase)
+				return
+			}
+			require.Equal(t, migrav1.PhasePending, current.Status.Phase)
+			_, err = r.Reconcile(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+			require.NotEqual(t, old.JobName, current.Status.JobName)
+			require.Equal(t, resolvedSourceIdentity(current.Spec.Source), current.Status.Attempt.SourceIdentity)
+		})
+	}
+}
+
+func TestReconcile_DigestTagFrom(t *testing.T) {
+	ctx := context.Background()
+	release := newTestRelease()
+	release.Spec.Source.Image = "example.org/catalogue@sha256:" + strings.Repeat("a", 64)
+	release.Spec.Tag = ""
+	release.Spec.TagFrom = &migrav1.TagFrom{ConfigMapKeyRef: migrav1.ConfigMapKeyRef{Name: "deploy", Key: "tag"}}
+	cm := &corev1.ConfigMap{Name: "deploy", Namespace: release.Namespace, Data: map[string]string{"tag": "v1"}}
+	r, cl := newReconciler(release, cm)
+	req := requestFor(release)
+	var previous string
+	for _, tag := range []string{"v1", "v2"} {
+		require.NoError(t, cl.Get(ctx, client.ObjectKeyFromObject(cm), cm))
+		cm.Data["tag"] = tag
+		require.NoError(t, cl.Update(ctx, cm))
+		_, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		var current migrav1.MigraineRelease
+		require.NoError(t, cl.Get(ctx, req.NamespacedName, &current))
+		require.NotNil(t, current.Status.Attempt)
+		require.Equal(t, tag, current.Status.Attempt.Tag)
+		require.NotEqual(t, previous, current.Status.JobName)
+		previous = current.Status.JobName
+		var job batchv1.Job
+		require.NoError(t, cl.Get(ctx, client.ObjectKey{Namespace: release.Namespace, Name: previous}, &job))
+		require.Equal(t, release.Spec.Source.Image, job.Spec.Template.Spec.InitContainers[0].Image)
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+		require.NoError(t, cl.Status().Update(ctx, &job))
+		_, err = r.Reconcile(ctx, req)
+		require.NoError(t, err)
 	}
 }
 

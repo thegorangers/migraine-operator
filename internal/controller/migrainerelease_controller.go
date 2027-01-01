@@ -498,7 +498,14 @@ func (r *MigraineReleaseReconciler) reconcileRunningJob(
 			Message:            "Migrations applied for tag " + attempt.Tag,
 			ObservedGeneration: release.Generation,
 		}
-		if desiredChanged {
+		// Record the completed attempt below, but never acknowledge an invalid
+		// catalogue as ready, even for a single status update.
+		if sourceErr := sourceimage.Validate(release.Spec.Source.Image); sourceErr != nil {
+			nextPhase = migrainev1.PhaseFailed
+			condition.Status = metav1.ConditionFalse
+			condition.Reason = migrainev1.ReasonMigrationConfigError
+			condition.Message = sourceErr.Error()
+		} else if desiredChanged {
 			nextPhase = migrainev1.PhasePending
 			requeue = ctrl.Result{RequeueAfter: requeueInterval}
 			condition.Status = metav1.ConditionFalse

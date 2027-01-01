@@ -72,6 +72,8 @@ var _ = Describe("MigraineRelease Webhook", func() {
 			_, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 			for _, image := range []string{"repo@", "repo@sha256:abc", "repo@sha256:" + strings.Repeat("G", 64),
+				"repo@sha256:" + strings.Repeat("A", 64), "repo@sha256:" + strings.Repeat("a", 63),
+				"repo@sha256:" + strings.Repeat("a", 65), "repo@sha512:" + strings.Repeat("a", 128),
 				"@" + digest, "repo:tag@" + digest, "repo@" + digest + ":tag", "bad name@" + digest} {
 				obj.Spec.Source.Image = image
 				_, err = validator.ValidateCreate(ctx, obj)
