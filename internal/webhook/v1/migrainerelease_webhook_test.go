@@ -54,6 +54,35 @@ var _ = Describe("MigraineRelease Webhook", func() {
 	})
 
 	Context("Validating webhook", func() {
+		It("allows finalizer cleanup on a stored invalid digest without allowing spec edits", func() {
+			oldObj.Spec.Source.Image = "example.org/catalogue@sha256:bad"
+			oldObj.Finalizers = []string{"example.org/cleanup"}
+			obj = oldObj.DeepCopy()
+			obj.Finalizers = nil
+			_, err := validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).NotTo(HaveOccurred())
+			obj.Spec.Tag = "other"
+			_, err = validator.ValidateUpdate(ctx, oldObj, obj)
+			Expect(err).To(HaveOccurred())
+		})
+
+		It("accepts pinned catalogue images and rejects malformed or ambiguous digests", func() {
+			digest := "sha256:" + strings.Repeat("a", 64)
+			obj.Spec.Source.Image = "example.org:5000/catalogue@" + digest
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+			for _, image := range []string{"repo@", "repo@sha256:abc", "repo@sha256:" + strings.Repeat("G", 64),
+				"repo@sha256:" + strings.Repeat("A", 64), "repo@sha256:" + strings.Repeat("a", 63),
+				"repo@sha256:" + strings.Repeat("a", 65), "repo@sha512:" + strings.Repeat("a", 128),
+				"@" + digest, "repo:tag@" + digest, "repo@" + digest + ":tag", "bad name@" + digest} {
+				obj.Spec.Source.Image = image
+				_, err = validator.ValidateCreate(ctx, obj)
+				Expect(err).To(MatchError(ContainSubstring("spec.source.image")), image)
+				_, err = validator.ValidateUpdate(ctx, oldObj, obj)
+				Expect(err).To(HaveOccurred(), image)
+			}
+		})
+
 		It("rejects setting both image and configMapRef", func() {
 			obj.Spec.Source.ConfigMapRef = &migrainev1.ConfigMapRef{Name: "src"}
 			_, err := validator.ValidateCreate(ctx, obj)
@@ -168,6 +197,20 @@ var _ = Describe("MigraineRelease Webhook", func() {
 				Expect(err).To(MatchError(ContainSubstring("tag")), apiVersion)
 
 				valid := newObj("valid-"+strings.TrimPrefix(apiVersion, "migraine.gorangers.dev/"), baseSpec)
+				pinned := valid.DeepCopy()
+				pinned.SetName("pinned-" + strings.TrimPrefix(apiVersion, "migraine.gorangers.dev/"))
+				image := "registry.example.org:5000/catalogue@sha256:" + strings.Repeat("a", 64)
+				Expect(unstructured.SetNestedField(pinned.Object, image, "spec", "source", "image")).To(Succeed())
+				Expect(k8sClient.Create(ctx, pinned)).To(Succeed())
+				DeferCleanup(func() { _ = k8sClient.Delete(ctx, pinned) })
+				actual, found, err := unstructured.NestedString(pinned.Object, "spec", "source", "image")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(found).To(BeTrue())
+				Expect(actual).To(Equal(image))
+				invalidPin := pinned.DeepCopy()
+				Expect(unstructured.SetNestedField(invalidPin.Object, "repo@sha256:bad", "spec", "source", "image")).To(Succeed())
+				Expect(k8sClient.Update(ctx, invalidPin)).To(MatchError(ContainSubstring("spec.source.image")))
+
 				Expect(k8sClient.Create(ctx, valid)).To(Succeed())
 				DeferCleanup(func() { _ = k8sClient.Delete(ctx, valid) })
 				// Confirm defaulting ran through the mutating webhook for this served version.

@@ -123,6 +123,12 @@ Desired inputs and observed runs are deliberately separated:
   fingerprint is stored in the Job annotation
   `migraine.gorangers.dev/run-fingerprint` so a short-name collision can never
   silently adopt a different run.
+- **Digest-pinned source:** `source.image` accepts a bare repository or a
+  repository pinned by SHA-256. The digest participates in `sourceIdentity`.
+  A legacy Applied status without an attempt cannot prove a pinned catalogue
+  was applied, so first use of a digest with that status schedules a Job.
+  Review the target schema before switching. Admission rejects invalid digest
+  references; reconciliation also checks stored inputs before creating a Job.
 - **Adoption vs UID replacement:** on `AlreadyExists` during Job creation, the
   controller adopts a Job (including a replacement Job encountered during
   Failed recovery) only if its controller `ownerReference` matches this
