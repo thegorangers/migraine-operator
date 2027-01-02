@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pin migration catalogue images by digest.** Set `spec.source.image` to
+  `repository@sha256:<64 lowercase hex digits>` to use that exact image.
+  A bare repository still uses the resolved tag. Both forms require `spec.tag`
+  or `spec.tagFrom` for release identity. Changing the digest queues a new
+  migration Job even when the tag stays the same. If a Job is running, the
+  Operator waits for it to finish before starting the next one.
 - **CRD `migraine.gorangers.dev/v1` storage version and conversion hub.**
   `api/v1` is now the storage version and conversion hub for `MigraineRelease`;
   `v1alpha1` and `v1beta1` remain served and round-trip through `/convert`
@@ -82,11 +88,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `latest` only when the version has no hyphen, and the GitHub Release is
   marked `prerelease` for hyphenated tags, so an RC never becomes the default
   install.
-- **Private CLI checkout in e2e CI.** `.github/workflows/test-e2e.yml` now
-  checks out the pinned private `thegorangers/migraine` commit with
-  `secrets.MIGRAINE_READ_TOKEN` and fails fast with maintainer setup
-  instructions when the secret is absent, instead of retrying an
-  unauthenticated fetch or silently skipping e2e.
+- **CLI compatibility.** Kind and PostgreSQL tests build Migraine CLI
+  `v2.0.0-rc.2` from public commit `5f16242` without a personal access token.
+- **Job adoption during upgrades.** The controller treats an omitted ConfigMap
+  volume mode and the Kubernetes default `0644` as equivalent. It still rejects
+  a changed mode or a different ConfigMap.
+- **Build requirements.** Building from source requires Go 1.27 or later.
+  The preferred toolchain is Go 1.27.5. The Operator uses controller-runtime
+  `v0.25.3` with Kubernetes modules `v0.37.4`.
+- **Release verification.** Maintainers can run `Release verify` from `main`
+  for an existing release tag without republishing it. The workflow checks
+  both image digests and verifies the Operator digest in `install.yaml`.
 - **Public-readiness documentation and licensing.** Corrected support-window
   and asset-version references for the `v2.0.0-rc.1` candidate across
   `SECURITY.md`, `README.md`, `RELEASE.md`, `ROADMAP.md`, and `docs/`; removed
