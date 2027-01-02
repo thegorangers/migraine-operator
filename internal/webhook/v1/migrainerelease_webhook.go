@@ -22,10 +22,12 @@ import (
 	"context"
 	"errors"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	migrainev1 "github.com/thegorangers/migraine-operator/api/v1"
+	"github.com/thegorangers/migraine-operator/internal/sourceimage"
 )
 
 // SetupMigraineReleaseWebhookWithManager registers the validating, defaulting,
@@ -81,6 +83,11 @@ func (v *MigraineReleaseCustomValidator) ValidateCreate(_ context.Context, mr *m
 
 // ValidateUpdate implements webhook.CustomValidator for MigraineRelease updates.
 func (v *MigraineReleaseCustomValidator) ValidateUpdate(_ context.Context, oldMR, newMR *migrainev1.MigraineRelease) (admission.Warnings, error) {
+	// Stored references may predate digest validation. Metadata-only updates
+	// must still allow the controller to add and remove its finalizer.
+	if equality.Semantic.DeepEqual(oldMR.Spec, newMR.Spec) {
+		return nil, nil
+	}
 	if oldMR.Spec.DSN.SecretRef.Name != "" &&
 		oldMR.Spec.DSN.SecretRef.Name != newMR.Spec.DSN.SecretRef.Name {
 		return nil, errors.New("spec.dsn.secretRef.name is immutable post-creation")
@@ -102,6 +109,10 @@ func validateSpec(spec *migrainev1.MigraineReleaseSpec) error {
 		return errors.New("spec.source must set either image or configMapRef")
 	case hasImage && hasCM:
 		return errors.New("spec.source.image and spec.source.configMapRef are mutually exclusive")
+	}
+
+	if err := sourceimage.Validate(spec.Source.Image); err != nil {
+		return err
 	}
 
 	// exactly one of tag / tagFrom

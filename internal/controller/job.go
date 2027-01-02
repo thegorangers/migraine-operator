@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	migrav1 "github.com/thegorangers/migraine-operator/api/v1"
+	"github.com/thegorangers/migraine-operator/internal/sourceimage"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -444,7 +445,10 @@ func buildMigrationJob(
 		if sourcePath == "" {
 			sourcePath = defaultSourcePath
 		}
-		appImage := fmt.Sprintf("%s:%s", release.Spec.Source.Image, release.Spec.Tag)
+		appImage := release.Spec.Source.Image
+		if !sourceimage.Pinned(appImage) {
+			appImage += ":" + release.Spec.Tag
+		}
 
 		initContainers = []corev1.Container{{
 			Name:            "copy-migrations",
