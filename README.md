@@ -1,5 +1,7 @@
 # Migraine Operator
 
+[Русская версия](README.ru.md)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="static/images/migraine-operator-dark.svg">
   <img src="static/images/migraine-operator.svg" alt="Migraine Operator" width="480">
