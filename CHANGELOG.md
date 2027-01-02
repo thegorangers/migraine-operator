@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pin migration catalogue images by digest.** Set `spec.source.image` to
+  `repository@sha256:<64 lowercase hex digits>` to use that exact image.
+  A bare repository still uses the resolved tag. Both forms require `spec.tag`
+  or `spec.tagFrom` for release identity. Changing the digest queues a new
+  migration Job even when the tag stays the same. If a Job is running, the
+  Operator waits for it to finish before starting the next one.
 - **CRD `migraine.gorangers.dev/v1` storage version and conversion hub.**
   `api/v1` is now the storage version and conversion hub for `MigraineRelease`;
   `v1alpha1` and `v1beta1` remain served and round-trip through `/convert`
